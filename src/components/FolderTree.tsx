@@ -1,14 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Folder, FolderPlus, Inbox, Pencil, Trash2 } from "lucide-react";
-import { sb } from "../lib/supabase";
-import { inSpace, useApp } from "../lib/store";
+import { db, newId, useCollection } from "../lib/db";
+import { useApp } from "../lib/store";
 
 export interface FolderRow {
   id: string;
   parent_id: string | null;
   name: string;
   kind: "lineup" | "plan";
-  team_id: string | null;
 }
 
 /** "all" = everything, null = unfiled, otherwise a folder id. */
@@ -25,45 +24,46 @@ export default function FolderTree({
   onChange: (v: FolderSel) => void;
   onFolders?: (f: FolderRow[]) => void;
 }) {
-  const { session, space, showToast } = useApp();
-  const [folders, setFolders] = useState<FolderRow[]>([]);
+  const { space } = useApp();
+  const { rows } = useCollection<Omit<FolderRow, "id">>(space, "folder");
+  const folders = useMemo(
+    () =>
+      rows
+        .filter((r) => r.value.kind === kind)
+        .map((r) => ({ id: r.id, ...r.value }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [rows, kind],
+  );
   const [open, setOpen] = useState<Record<string, boolean>>({});
 
-  const load = useCallback(async () => {
-    const c = sb();
-    if (!c || !session) return;
-    const { data } = await inSpace(c.from("folders").select("*").eq("kind", kind), space, session.user.id).order("name");
-    const list = (data ?? []) as FolderRow[];
-    setFolders(list);
-    onFolders?.(list);
-  }, [kind, space, session, onFolders]);
-
   useEffect(() => {
-    load();
-  }, [load]);
+    onFolders?.(folders);
+  }, [folders, onFolders]);
 
   const add = async (parent: string | null) => {
     const name = prompt(parent ? "Subfolder name" : "Folder name");
     if (!name?.trim()) return;
-    const { error } = await sb()!.from("folders").insert({ name: name.trim(), kind, parent_id: parent, team_id: space });
-    if (error) showToast(error.message);
+    await db.put(space, "folder", newId(), { name: name.trim(), kind, parent_id: parent });
     if (parent) setOpen((o) => ({ ...o, [parent]: true }));
-    load();
   };
 
   const rename = async (f: FolderRow) => {
     const name = prompt("Rename folder", f.name);
     if (!name?.trim()) return;
-    await sb()!.from("folders").update({ name: name.trim() }).eq("id", f.id);
-    load();
+    const { id, ...rest } = f;
+    await db.put(space, "folder", id, { ...rest, name: name.trim() });
   };
 
   const remove = async (f: FolderRow) => {
-    if (!confirm(`Delete folder "${f.name}"? Items inside move to Unfiled.`)) return;
-    const { error } = await sb()!.from("folders").delete().eq("id", f.id);
-    if (error) showToast(error.message);
-    if (value === f.id) onChange("all");
-    load();
+    if (!confirm(`Delete folder "${f.name}" and its subfolders? Items inside move to Unfiled.`)) return;
+    const doomed = new Set([f.id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const x of folders) if (x.parent_id && doomed.has(x.parent_id) && !doomed.has(x.id)) (doomed.add(x.id), (grew = true));
+    }
+    for (const id of doomed) await db.del(space, "folder", id);
+    if (typeof value === "string" && doomed.has(value)) onChange("all");
   };
 
   const renderLevel = (parent: string | null, depth: number) =>

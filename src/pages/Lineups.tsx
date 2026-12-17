@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ImagePlus, Link2, Plus, Trash2, Video } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { ImagePlus, Link2, Plus, Trash2 } from "lucide-react";
 import FolderTree, { type FolderRow, type FolderSel } from "../components/FolderTree";
 import MapCanvas from "../components/MapCanvas";
-import { Modal, NeedsAccount, Tabs, Topbar } from "../components/ui";
-import { sb } from "../lib/supabase";
-import { displayName, inSpace, useApp } from "../lib/store";
-import { pickFiles, signedUrl, uploadLocalFile, youtubeId, type MediaRef } from "../lib/media";
+import { Modal, Tabs, Topbar } from "../components/ui";
+import { db, newId, putImage, useCollection } from "../lib/db";
+import { displayName, useApp } from "../lib/store";
+import { useBlobUrl, youtubeId, type MediaRef } from "../lib/media";
 import { SLOT_KEYS, type Agent } from "../lib/valorant";
 
 interface Lineup {
@@ -23,44 +23,31 @@ interface Lineup {
   description: string;
   media: MediaRef[];
   folder_id: string | null;
+  /** Who last edited it (filled from the record). */
   owner_id: string;
-  team_id: string | null;
 }
 
 const SITES = ["A", "B", "C", "Mid"];
 
 export default function Lineups() {
-  const { session, space, maps, agents } = useApp();
+  const { space, maps, agents } = useApp();
   const [folder, setFolder] = useState<FolderSel>("all");
   const [folders, setFolders] = useState<FolderRow[]>([]);
-  const [rows, setRows] = useState<Lineup[]>([]);
+  const { rows: recs } = useCollection<Omit<Lineup, "id" | "owner_id">>(space, "lineup");
+  const known = useMemo(() => new Set(folders.map((f) => f.id)), [folders]);
+  const rows: Lineup[] = useMemo(
+    () =>
+      recs
+        .map((r) => ({ ...r.value, id: r.id, owner_id: r.author }))
+        .filter((l) =>
+          folder === "all" ? true : folder === null ? !l.folder_id || !known.has(l.folder_id) : l.folder_id === folder,
+        ),
+    [recs, folder, known],
+  );
   const [filter, setFilter] = useState({ map: "", agent: "", side: "", site: "", q: "" });
   const [view, setView] = useState<"grid" | "map">("grid");
   const [editing, setEditing] = useState<Partial<Lineup> | null>(null);
   const [viewing, setViewing] = useState<Lineup | null>(null);
-
-  const load = useCallback(async () => {
-    const c = sb();
-    if (!c || !session) return;
-    let q = inSpace(c.from("lineups").select("*"), space, session.user.id);
-    if (folder === null) q = q.is("folder_id", null);
-    else if (folder !== "all") q = q.eq("folder_id", folder);
-    const { data } = await q.order("created_at", { ascending: false });
-    setRows((data ?? []) as Lineup[]);
-  }, [session, space, folder]);
-
-  useEffect(() => {
-    load();
-    const c = sb();
-    if (!c) return;
-    const ch = c
-      .channel("lineups-live")
-      .on("postgres_changes", { event: "*", schema: "public", table: "lineups" }, () => load())
-      .subscribe();
-    return () => {
-      c.removeChannel(ch);
-    };
-  }, [load]);
 
   const shown = useMemo(
     () =>
@@ -74,8 +61,6 @@ export default function Lineups() {
       ),
     [rows, filter],
   );
-
-  if (!session) return (<><Topbar title="Lineups" /><div className="page"><NeedsAccount what="lineups" /></div></>);
 
   const mapForView = maps.find((m) => m.name === (filter.map || maps[0]?.name));
 
@@ -181,32 +166,22 @@ export default function Lineups() {
           )}
         </div>
       </div>
-      {editing && <LineupEditor initial={editing} folders={folders} onClose={() => setEditing(null)} onSaved={() => (setEditing(null), load())} />}
+      {editing && <LineupEditor initial={editing} folders={folders} onClose={() => setEditing(null)} onSaved={() => setEditing(null)} />}
       {viewing && (
         <LineupViewer
           l={viewing}
           onClose={() => setViewing(null)}
           onEdit={() => (setEditing(viewing), setViewing(null))}
-          onDeleted={() => (setViewing(null), load())}
+          onDeleted={() => setViewing(null)}
         />
       )}
     </>
   );
 }
 
-function useSigned(ref?: MediaRef) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!ref) return;
-    if (ref.kind === "image" || ref.kind === "video") signedUrl(ref.src).then(setUrl);
-    else setUrl(ref.src);
-  }, [ref]);
-  return url;
-}
-
 function LineupCard({ l, agent, onOpen }: { l: Lineup; agent?: Agent; onOpen: () => void }) {
   const first = l.media.find((m) => m.kind === "image");
-  const url = useSigned(first);
+  const url = useBlobUrl(first?.src);
   const ab = agent?.abilities.find((a) => a.slot === l.ability);
   return (
     <div className="tile" onClick={onOpen}>
@@ -225,10 +200,9 @@ function LineupCard({ l, agent, onOpen }: { l: Lineup; agent?: Agent; onOpen: ()
 }
 
 function MediaView({ m }: { m: MediaRef }) {
-  const url = useSigned(m);
-  if (!url) return null;
-  if (m.kind === "image") return <img src={url} style={{ width: "100%", borderRadius: 8 }} />;
-  if (m.kind === "video") return <video src={url} controls style={{ width: "100%", borderRadius: 8 }} />;
+  const blob = useBlobUrl(m.kind === "image" ? m.src : null);
+  if (m.kind === "image") return blob ? <img src={blob} style={{ width: "100%", borderRadius: 8 }} /> : null;
+  const url = m.src;
   if (m.kind === "youtube") {
     const id = youtubeId(url);
     return id ? (
@@ -243,7 +217,7 @@ function MediaView({ m }: { m: MediaRef }) {
 }
 
 function LineupViewer({ l, onClose, onEdit, onDeleted }: { l: Lineup; onClose: () => void; onEdit: () => void; onDeleted: () => void }) {
-  const { agents, maps, profiles, session } = useApp();
+  const { agents, maps, names, me, space } = useApp();
   const agent = agents.find((a) => a.uuid === l.agent);
   const ab = agent?.abilities.find((a) => a.slot === l.ability);
   const map = maps.find((m) => m.name === l.map);
@@ -261,8 +235,8 @@ function LineupViewer({ l, onClose, onEdit, onDeleted }: { l: Lineup; onClose: (
             </strong>
           </div>
           <span className="muted small">
-            {l.map} {l.site ?? ""} · {l.side === "atk" ? "Attack" : l.side === "def" ? "Defense" : "Both sides"} · added by{" "}
-            {displayName(profiles, l.owner_id)}
+            {l.map} {l.site ?? ""} · {l.side === "atk" ? "Attack" : l.side === "def" ? "Defense" : "Both sides"} · last edited by{" "}
+            {displayName(names, l.owner_id, me)}
           </span>
           <div style={{ whiteSpace: "pre-wrap", userSelect: "text" }}>{l.description}</div>
           {map && l.to_x != null && (
@@ -278,18 +252,16 @@ function LineupViewer({ l, onClose, onEdit, onDeleted }: { l: Lineup; onClose: (
             <button className="btn" onClick={onEdit}>
               Edit
             </button>
-            {session?.user.id === l.owner_id && (
-              <button
-                className="btn danger"
-                onClick={async () => {
-                  if (!confirm("Delete this lineup?")) return;
-                  await sb()!.from("lineups").delete().eq("id", l.id);
-                  onDeleted();
-                }}
-              >
-                <Trash2 size={15} /> Delete
-              </button>
-            )}
+            <button
+              className="btn danger"
+              onClick={async () => {
+                if (!confirm("Delete this lineup for the whole team?")) return;
+                await db.del(space, "lineup", l.id);
+                onDeleted();
+              }}
+            >
+              <Trash2 size={15} /> Delete
+            </button>
           </div>
         </div>
       </div>
@@ -316,19 +288,20 @@ function LineupEditor({
   const agent = agents.find((a) => a.uuid === l.agent);
   const set = (p: Partial<Lineup>) => setL({ ...l, ...p });
 
-  const addFiles = async (kind: "image" | "video") => {
-    const files = await pickFiles(kind);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const addImages = async (files: Iterable<File>) => {
     const added: MediaRef[] = [];
     for (const f of files) {
+      if (!f.type.startsWith("image/")) continue;
+      setBusy("Adding image");
       try {
-        const path = await uploadLocalFile(f, space, "lineups", (pct) => setBusy(`Uploading ${pct}%`));
-        added.push({ kind, src: path });
+        added.push({ kind: "image", src: await putImage(space, f) });
       } catch (e) {
         showToast(String(e));
       }
     }
     setBusy(null);
-    setL((cur) => ({ ...cur, media: [...(cur.media ?? []), ...added] }));
+    if (added.length) setL((cur) => ({ ...cur, media: [...(cur.media ?? []), ...added] }));
   };
 
   const save = async () => {
@@ -336,11 +309,11 @@ function LineupEditor({
     setBusy("Saving");
     const body = {
       title: l.title.trim(),
-      map: l.map,
-      agent: l.agent,
-      ability: l.ability,
-      side: l.side,
-      site: l.site,
+      map: l.map ?? "",
+      agent: l.agent ?? "",
+      ability: l.ability ?? "Ability1",
+      side: l.side ?? "atk",
+      site: l.site ?? null,
       from_x: l.from_x ?? null,
       from_y: l.from_y ?? null,
       to_x: l.to_x ?? null,
@@ -348,18 +321,25 @@ function LineupEditor({
       description: l.description ?? "",
       media: l.media ?? [],
       folder_id: l.folder_id ?? null,
-      updated_at: new Date().toISOString(),
     };
-    const q = l.id ? sb()!.from("lineups").update(body).eq("id", l.id) : sb()!.from("lineups").insert({ ...body, team_id: space });
-    const { error } = await q;
+    try {
+      await db.put(space, "lineup", l.id ?? newId(), body);
+      onSaved();
+    } catch (e) {
+      showToast(String(e));
+    }
     setBusy(null);
-    if (error) return showToast(error.message);
-    onSaved();
   };
 
   return (
     <Modal title={l.id ? "Edit lineup" : "Add lineup"} onClose={onClose}>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 420px", gap: 16 }}>
+      <div
+        style={{ display: "grid", gridTemplateColumns: "1fr 420px", gap: 16 }}
+        onPaste={(e) => {
+          const imgs = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+          if (imgs.length) (e.preventDefault(), addImages(imgs));
+        }}
+      >
         <div className="col">
           <label className="field">
             Name
@@ -436,11 +416,16 @@ function LineupEditor({
             />
           </label>
           <div className="row">
-            <button className="btn" onClick={() => addFiles("image")}>
+            <input
+              ref={fileInput}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              onChange={(e) => (addImages(e.target.files ?? []), (e.target.value = ""))}
+            />
+            <button className="btn" onClick={() => fileInput.current?.click()} title="Or paste a screenshot with Ctrl+V">
               <ImagePlus size={15} /> Screenshots
-            </button>
-            <button className="btn" onClick={() => addFiles("video")}>
-              <Video size={15} /> Video clip
             </button>
             <button
               className="btn"
@@ -450,16 +435,17 @@ function LineupEditor({
                 set({ media: [...(l.media ?? []), { kind: youtubeId(url) ? "youtube" : "link", src: url }] });
               }}
             >
-              <Link2 size={15} /> Link
+              <Link2 size={15} /> YouTube / link
             </button>
             {busy && <span className="muted small">{busy}...</span>}
           </div>
+          <span className="small muted">Tip: paste screenshots straight in with Ctrl+V. For a video, upload the clip to YouTube as unlisted and add the link.</span>
           {!!l.media?.length && (
             <div className="col small">
               {l.media.map((m, i) => (
                 <div className="row" key={i}>
                   <span className="grow muted">
-                    {m.kind}: {m.src.split("/").pop()}
+                    {m.kind === "image" ? "Screenshot" : m.src}
                   </span>
                   <button className="icon-btn" onClick={() => set({ media: l.media!.filter((_, j) => j !== i) })}>
                     <Trash2 size={14} />

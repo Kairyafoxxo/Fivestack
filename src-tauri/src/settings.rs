@@ -46,6 +46,10 @@ pub struct Settings {
     pub launch_on_startup: bool,
     /// Optional override for the ffmpeg binary (otherwise the bundled one is used).
     pub ffmpeg_path: Option<PathBuf>,
+    /// Where team data (plans, lineups, screenshots) is stored. None = app data folder.
+    pub data_dir: Option<PathBuf>,
+    /// Name your teammates see.
+    pub display_name: String,
     /// Encoder detected by the last probe, cached so we do not probe on every start.
     pub detected_encoder: Option<EncoderPref>,
 }
@@ -73,6 +77,8 @@ impl Default for Settings {
             run_in_background: true,
             launch_on_startup: false,
             ffmpeg_path: None,
+            display_name: String::new(),
+            data_dir: None,
             detected_encoder: None,
         }
     }

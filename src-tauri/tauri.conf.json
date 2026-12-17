@@ -12,7 +12,7 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost https://*.valorant-api.com https://*.supabase.co data: blob:; media-src 'self' asset: http://asset.localhost https://*.supabase.co blob:; connect-src 'self' ipc: http://ipc.localhost https://*.supabase.co wss://*.supabase.co https://valorant-api.com; style-src 'self' 'unsafe-inline'; frame-src https://www.youtube-nocookie.com https://www.youtube.com; script-src 'self'",
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost https://*.valorant-api.com https://i.ytimg.com data: blob:; media-src 'self' asset: http://asset.localhost blob:; connect-src 'self' ipc: http://ipc.localhost https://valorant-api.com; style-src 'self' 'unsafe-inline'; frame-src https://www.youtube-nocookie.com https://www.youtube.com; script-src 'self'",
       "assetProtocol": {
         "enable": true,
         "scope": []
@@ -21,9 +21,13 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "createUpdaterArtifacts": true,
-    "externalBin": ["binaries/ffmpeg"],
+    "externalBin": [
+      "binaries/ffmpeg"
+    ],
     "publisher": "FiveStack",
     "shortDescription": "Clips, VODs, strats and lineups for your 5-stack",
     "icon": [
@@ -38,7 +42,10 @@
         "installMode": "currentUser",
         "compression": "lzma"
       },
-      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true }
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      }
     }
   },
   "plugins": {
@@ -47,7 +54,9 @@
       "endpoints": [
         "https://github.com/Kairyafoxxo/fivestack/releases/latest/download/latest.json"
       ],
-      "windows": { "installMode": "passive" }
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

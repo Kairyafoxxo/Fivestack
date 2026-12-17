@@ -31,3 +31,25 @@ jobs:
       - name: Clippy
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
+
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/sync -> target
+            crates/seed -> target
+      - name: Clippy (sync)
+        working-directory: crates/sync
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Two-peer sync smoke test
+        working-directory: crates/sync
+        run: timeout 120 cargo run --example pair
+      - name: Clippy (seed)
+        working-directory: crates/seed
+        run: cargo clippy -- -D warnings

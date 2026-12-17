@@ -1,6 +1,8 @@
 # One-time setup
 
-You do this once. After that, releasing is one command and your friends just install the `.exe`.
+Two steps, about 5 minutes. After that, releasing is one command and your friends just install the `.exe`.
+
+There's no server or database to set up: teams sync peer-to-peer.
 
 ## 1. Make the repo public
 
@@ -8,11 +10,11 @@ GitHub only lets the auto updater and your friends download release files from a
 
 GitHub → this repo → **Settings** → **General** → scroll to **Danger Zone** → **Change visibility** → **Public**.
 
-Nothing secret is in the code. The keys below go in GitHub Secrets, which stay private.
+Nothing secret is in the code. The signing key below goes in GitHub Secrets, which stay private.
 
 ## 2. Add the update signing key
 
-Every update is signed so nobody can push a fake update to your friends.
+Every update is signed, so nobody can push a fake update to your friends.
 
 GitHub → this repo → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**:
 
@@ -22,31 +24,33 @@ GitHub → this repo → **Settings** → **Secrets and variables** → **Action
 
 The key has no password, so you don't need `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 
-**Keep a copy of that key somewhere safe (a password manager is ideal) and delete the file afterwards.** If it's lost, installed copies can't auto-update to builds signed with a new key.
+**Keep a copy of that key somewhere safe (a password manager is ideal), then delete the file.** If you lose it, installed copies can't auto-update to builds signed with a new key.
 
-## 3. Create the sharing server (Supabase, free)
+## 3. Build the first release
 
-1. Sign up at [supabase.com](https://supabase.com) and click **New project**. Any name, any region near you, and a strong database password.
-2. Open **SQL Editor** → **New query**, paste the whole of [`supabase/schema.sql`](supabase/schema.sql), and click **Run**. It should say "Success".
-3. Optional but easier for friends: **Authentication** → **Sign In / Providers** → **Email** → turn off **Confirm email**, so people can sign in right after making an account.
-4. Open **Project Settings** → **API** (or the **Connect** button) and copy the **Project URL** and the **anon / public** key.
-5. Add two more repository secrets (same place as step 2):
+GitHub → **Actions** → **Release** → **Run workflow**. In about 10 to 15 minutes a release called **FiveStack v0.1.0** shows up on the Releases page with the installer.
 
-| Name | Value |
-| --- | --- |
-| `SUPABASE_URL` | Project URL, like `https://abcd1234.supabase.co` |
-| `SUPABASE_ANON_KEY` | The anon / public key |
+To ship an update later: `npm run release -- 0.1.1`. Or bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` and push a `v0.1.1` tag. Everyone's app offers the update on next launch.
 
-The anon key is meant to be public. Row-level security in `schema.sql` is what keeps each team's stuff private.
+## Making your PC the always-on copy
 
-Free plan limits worth knowing: 1 GB of storage and 50 MB per file. FiveStack automatically compresses clips to fit under 50 MB when you share them. Full-match VODs are too big for that, so for team VOD review upload them to YouTube as **Unlisted** and paste the link. The review tools (notes, drawings, timeline marks) work the same.
+Every teammate keeps a full copy of the team's plans, lineups, notes and screenshots, and apps sync whenever two of you are online. To keep everything available 24/7, leave FiveStack running on a PC that stays on:
 
-## 4. Build the first release
+- **Settings → Start with Windows**: on
+- **Settings → Keep running in the tray when closed**: on (the default)
+- Windows **Power & sleep → Sleep: Never**
 
-GitHub → **Actions** → **Release** → **Run workflow**. In about 10 to 15 minutes a release called **FiveStack v0.1.0** appears on the Releases page with the installer.
+The tray app syncs in the background with no window open and doesn't affect games.
 
-From then on, to ship an update: `npm run release -- 0.1.1` (or bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` and push a `v0.1.1` tag). Everyone's app offers to update on next launch.
+If you'd rather use another machine (a Raspberry Pi, an old laptop or a free cloud VM), download `fivestack-seed` from the Releases page and run:
 
-## Windows SmartScreen
+```
+fivestack-seed join FS-YOURINVITECODE
+```
 
-The installer isn't code-signed (a certificate costs money), so the first time someone runs it Windows may say **"Windows protected your PC"**. Click **More info** → **Run anyway**. This only happens on install, not on updates.
+After that, just `fivestack-seed` keeps it running. It shows up in the team list as "Always-on seed".
+
+## First launch on each PC
+
+- **SmartScreen:** the installer isn't code-signed (a certificate costs money), so Windows may say **"Windows protected your PC"**. Click **More info** → **Run anyway**. This only happens on install, not on updates.
+- **Firewall:** if Windows asks whether FiveStack may use the network, click **Allow**. That's what lets teammates sync directly.

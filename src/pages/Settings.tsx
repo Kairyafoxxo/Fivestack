@@ -2,8 +2,7 @@ import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Topbar } from "../components/ui";
-import { native, type Settings as S } from "../lib/native";
-import { getConfig, setConfig } from "../lib/supabase";
+import { formatBytes, native, type Settings as S } from "../lib/native";
 import { checkForUpdate, type PendingUpdate } from "../lib/updater";
 import { useApp } from "../lib/store";
 
@@ -57,13 +56,13 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
   const [s, setS] = useState<S | null>(null);
   const [version, setVersion] = useState("");
   const [probing, setProbing] = useState(false);
-  const cfg = getConfig();
-  const [sbUrl, setSbUrl] = useState(cfg?.url ?? "");
-  const [sbKey, setSbKey] = useState(cfg?.anonKey ?? "");
+  const [data, setData] = useState<{ path: string; sizeBytes: number } | null>(null);
+  const [moving, setMoving] = useState(false);
 
   useEffect(() => {
     native.getSettings().then(setS).catch(() => {});
     getVersion().then(setVersion).catch(() => {});
+    native.dataDirInfo().then(setData).catch(() => {});
   }, []);
 
   if (!s) return <><Topbar title="Settings" /><div className="page muted">Loading...</div></>;
@@ -234,28 +233,34 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
           </div>
 
           <div className="card col">
-            <strong>Sharing server (Supabase)</strong>
+            <strong>Plans, lineups and screenshots</strong>
             <span className="small muted">
-              {import.meta.env.VITE_SUPABASE_URL ? "Built in. Only change this if you run your own." : "Paste the Project URL and anon key from your Supabase project."}
+              Where your copy of team and personal data lives. Put it on a big hard drive if you like; the app itself can stay on your SSD.
             </span>
             <label className="field">
-              Project URL
-              <input className="input" value={sbUrl} onChange={(e) => setSbUrl(e.target.value)} placeholder="https://xxxx.supabase.co" />
-            </label>
-            <label className="field">
-              Anon (public) key
-              <input className="input" value={sbKey} onChange={(e) => setSbKey(e.target.value)} />
-            </label>
-            <div className="row">
-              <button className="btn" disabled={!sbUrl.startsWith("https://") || !sbKey} onClick={() => setConfig({ url: sbUrl.trim(), anonKey: sbKey.trim() })}>
-                Save and reload
-              </button>
-              {localStorage.getItem("fs.supabase") && (
-                <button className="btn ghost" onClick={() => setConfig(null)}>
-                  Reset to built-in
+              Data folder {data && <span>({formatBytes(data.sizeBytes)})</span>}
+              <div className="row">
+                <input className="input grow" readOnly value={data?.path ?? ""} />
+                <button
+                  className="btn"
+                  disabled={moving}
+                  onClick={async () => {
+                    const d = await open({ directory: true });
+                    if (typeof d !== "string") return;
+                    if (!confirm(`Move your FiveStack data to ${d}? The app restarts when it's done.`)) return;
+                    setMoving(true);
+                    try {
+                      await native.moveDataDir(d);
+                    } catch (e) {
+                      showToast(String(e));
+                      setMoving(false);
+                    }
+                  }}
+                >
+                  {moving ? "Moving..." : "Move"}
                 </button>
-              )}
-            </div>
+              </div>
+            </label>
           </div>
         </div>
       </div>

@@ -214,39 +214,3 @@ pub fn trim(settings: &Settings, input: &Path, start: f64, end: f64, out: &Path)
     Ok(())
 }
 
-/// Re-encode a clip so it fits under `target_mb` for sharing. Uses the GPU
-/// encoder when there is one, so it is quick and light.
-pub fn compress(
-    settings: &Settings,
-    enc: EncoderPref,
-    input: &Path,
-    duration: f64,
-    target_mb: f64,
-    out: &Path,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(duration > 0.5, "clip is too short");
-    // Leave ~8% headroom for container overhead and 128k audio.
-    let total_kbps = target_mb * 8.0 * 1000.0 * 0.92 / duration;
-    let video_kbps = (total_kbps - 128.0).max(300.0).round() as u32;
-    let b = format!("{video_kbps}k");
-    let buf = format!("{}k", video_kbps * 2);
-    // Drop to 1080p max and 60 fps max for shared copies.
-    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-i"]
-        .map(String::from)
-        .to_vec();
-    args.push(input.to_string_lossy().into_owned());
-    args.extend(["-vf", "scale='min(1920,iw)':-2,fps=fps='min(60,source_fps)'"].map(String::from));
-    let codec: &[&str] = match enc {
-        EncoderPref::Nvenc => &["-c:v", "h264_nvenc", "-preset", "p5"],
-        EncoderPref::Amf => &["-c:v", "h264_amf", "-quality", "balanced"],
-        EncoderPref::Qsv => &["-c:v", "h264_qsv", "-preset", "medium"],
-        _ => &["-c:v", "libx264", "-preset", "veryfast"],
-    };
-    args.extend(codec.iter().map(|s| s.to_string()));
-    args.extend(["-b:v", &b, "-maxrate", &b, "-bufsize", &buf].map(String::from));
-    args.extend(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"].map(String::from));
-    args.push(out.to_string_lossy().into_owned());
-    let status = command(&binary(settings)).args(&args).stdin(Stdio::null()).status()?;
-    anyhow::ensure!(status.success(), "compress failed");
-    Ok(())
-}

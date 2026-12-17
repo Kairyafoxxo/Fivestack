@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Pause, Pen, Play, Send, Trash2, X } from "lucide-react";
-import { sb } from "../lib/supabase";
+import { db, newId, useCollection } from "../lib/db";
 import { displayName, useApp } from "../lib/store";
 import { formatTime } from "../lib/native";
 import { youtubeId } from "../lib/media";
@@ -16,8 +16,8 @@ export interface Note {
   created_at?: string;
 }
 
-/** Where notes live: a shared review in Supabase, or local-only (per file). */
-export type NoteTarget = { kind: "remote"; targetKind: "vod" | "clip"; targetId: string; teamId: string | null } | { kind: "local"; key: string };
+/** Where notes live: synced with the team (per shared video), or local-only (per file). */
+export type NoteTarget = { kind: "team"; videoId: string } | { kind: "local"; key: string };
 
 interface Player {
   time: number;
@@ -37,8 +37,8 @@ function useLocalNotes(key: string) {
 }
 
 export default function VideoReview({ src, target }: { src: string; target: NoteTarget }) {
-  const { session, profiles, showToast } = useApp();
-  const [notes, setNotes] = useState<Note[]>([]);
+  const { space, me, names } = useApp();
+  const [localNotes, setLocalNotes] = useState<Note[]>([]);
   const [text, setText] = useState("");
   const [drawing, setDrawing] = useState(false);
   const [strokes, setStrokes] = useState<Stroke[]>([]);
@@ -93,49 +93,30 @@ export default function VideoReview({ src, target }: { src: string; target: Note
       };
 
   // ---- notes storage
-  const loadNotes = useCallback(async () => {
-    if (target.kind === "local") return setNotes(local.read());
-    const { data } = await sb()!
-      .from("notes")
-      .select("*")
-      .eq("target_kind", target.targetKind)
-      .eq("target_id", target.targetId)
-      .order("t");
-    setNotes((data ?? []) as Note[]);
-  }, [target, local]);
+  const team = useCollection<Omit<Note, "id" | "author_id"> & { target: string }>(space, "note");
+  const notes: Note[] =
+    target.kind === "local"
+      ? localNotes
+      : team.rows
+          .filter((r) => r.value.target === target.videoId)
+          .map((r) => ({ id: r.id, t: r.value.t, body: r.value.body, drawing: r.value.drawing, author_id: r.author }))
+          .sort((a, b) => a.t - b.t);
 
+  const localKey = target.kind === "local" ? target.key : "";
   useEffect(() => {
-    loadNotes();
-    if (target.kind !== "remote") return;
-    const c = sb()!;
-    const ch = c
-      .channel(`notes-${target.targetId}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "notes", filter: `target_id=eq.${target.targetId}` }, () => loadNotes())
-      .subscribe();
-    return () => {
-      c.removeChannel(ch);
-    };
+    if (localKey) setLocalNotes(local.read());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target.kind === "remote" ? target.targetId : target.kind === "local" ? target.key : ""]);
+  }, [localKey]);
 
   const addNote = async () => {
     if (!text.trim() && !strokes.length) return;
-    const n: Note = { id: crypto.randomUUID(), t: player.time, body: text.trim(), drawing: strokes.length ? strokes : null };
+    const n: Note = { id: newId(), t: player.time, body: text.trim(), drawing: strokes.length ? strokes : null };
     if (target.kind === "local") {
       const all = [...local.read(), n].sort((a, b) => a.t - b.t);
       local.write(all);
-      setNotes(all);
+      setLocalNotes(all);
     } else {
-      const { error } = await sb()!.from("notes").insert({
-        target_kind: target.targetKind,
-        target_id: target.targetId,
-        team_id: target.teamId,
-        t: n.t,
-        body: n.body,
-        drawing: n.drawing,
-      });
-      if (error) return showToast(error.message);
-      loadNotes();
+      await db.put(space, "note", n.id, { target: target.videoId, t: n.t, body: n.body, drawing: n.drawing });
     }
     setText("");
     setStrokes([]);
@@ -146,10 +127,9 @@ export default function VideoReview({ src, target }: { src: string; target: Note
     if (target.kind === "local") {
       const all = local.read().filter((x) => x.id !== n.id);
       local.write(all);
-      setNotes(all);
+      setLocalNotes(all);
     } else {
-      await sb()!.from("notes").delete().eq("id", n.id);
-      loadNotes();
+      await db.del(space, "note", n.id);
     }
   };
 
@@ -277,10 +257,10 @@ export default function VideoReview({ src, target }: { src: string; target: Note
             >
               <div className="row">
                 <span className="t">{formatTime(n.t)}</span>
-                {target.kind === "remote" && <span className="small muted grow">{displayName(profiles, n.author_id)}</span>}
+                {target.kind === "team" && <span className="small muted grow">{displayName(names, n.author_id, me)}</span>}
                 {target.kind === "local" && <span className="grow" />}
                 {n.drawing && <Pen size={12} className="muted" />}
-                {(target.kind === "local" || n.author_id === session?.user.id) && (
+                {(target.kind === "local" || n.author_id === me) && (
                   <Trash2 size={13} className="muted" onClick={(e) => (e.stopPropagation(), removeNote(n))} />
                 )}
               </div>

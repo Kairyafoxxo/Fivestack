@@ -4,9 +4,10 @@ import {
 } from "lucide-react";
 import Board, { uid, type BoardObj, type Side, type Tool } from "../components/Board";
 import FolderTree, { type FolderRow, type FolderSel } from "../components/FolderTree";
-import { NeedsAccount, Topbar } from "../components/ui";
-import { sb } from "../lib/supabase";
-import { displayName, inSpace, useApp } from "../lib/store";
+import { Topbar } from "../components/ui";
+import { db, newId, useCollection, type Rec } from "../lib/db";
+import { onEvent } from "../lib/native";
+import { displayName, useApp } from "../lib/store";
 import { SLOT_KEYS } from "../lib/valorant";
 
 interface Step {
@@ -16,44 +17,40 @@ interface Step {
   objects: BoardObj[];
 }
 
-interface PlanRow {
-  id: string;
+interface Plan {
   title: string;
   map: string;
   side: Side;
   folder_id: string | null;
-  team_id: string | null;
-  owner_id: string;
-  updated_by: string | null;
-  updated_at: string;
   data: { steps: Step[] };
 }
+
+type PlanRow = Plan & { id: string; updated_by: string; updated_at: number };
+
+const toRow = (r: Rec<Plan>): PlanRow => ({ ...r.value, id: r.id, updated_by: r.author, updated_at: r.ts });
 
 const COLORS = ["#ff4655", "#2fd5b0", "#f5b942", "#ffffff", "#7aa2ff", "#c77dff"];
 
 export default function Planner() {
-  const { session, space } = useApp();
+  const { space } = useApp();
   const [folder, setFolder] = useState<FolderSel>("all");
   const [folders, setFolders] = useState<FolderRow[]>([]);
-  const [plans, setPlans] = useState<PlanRow[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
+  const { rows } = useCollection<Plan>(space, "plan");
+  const known = useMemo(() => new Set(folders.map((f) => f.id)), [folders]);
+  const plans = useMemo(
+    () =>
+      rows
+        .map(toRow)
+        .filter((p) =>
+          folder === "all" ? true : folder === null ? !p.folder_id || !known.has(p.folder_id) : p.folder_id === folder,
+        ),
+    [rows, folder, known],
+  );
 
-  const load = useCallback(async () => {
-    const c = sb();
-    if (!c || !session) return;
-    let q = inSpace(c.from("plans").select("id,title,map,side,folder_id,team_id,owner_id,updated_by,updated_at"), space, session.user.id);
-    if (folder === null) q = q.is("folder_id", null);
-    else if (folder !== "all") q = q.eq("folder_id", folder);
-    const { data } = await q.order("updated_at", { ascending: false });
-    setPlans((data ?? []) as PlanRow[]);
-  }, [session, space, folder]);
+  useEffect(() => setOpenId(null), [space]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  if (!session) return (<><Topbar title="Strat planner" /><div className="page"><NeedsAccount what="the strat planner" /></div></>);
-  if (openId) return <PlanEditor id={openId} folders={folders} onClose={() => (setOpenId(null), load())} />;
+  if (openId) return <PlanEditor id={openId} folders={folders} onClose={() => setOpenId(null)} />;
 
   return (
     <>
@@ -62,14 +59,14 @@ export default function Planner() {
       </Topbar>
       <div className="page" style={{ display: "grid", gridTemplateColumns: "230px 1fr", gap: 18 }}>
         <FolderTree kind="plan" value={folder} onChange={setFolder} onFolders={setFolders} />
-        <PlanGrid plans={plans} onOpen={setOpenId} onChanged={load} />
+        <PlanGrid plans={plans} onOpen={setOpenId} />
       </div>
     </>
   );
 }
 
-function PlanGrid({ plans, onOpen, onChanged }: { plans: PlanRow[]; onOpen: (id: string) => void; onChanged: () => void }) {
-  const { maps, profiles } = useApp();
+function PlanGrid({ plans, onOpen }: { plans: PlanRow[]; onOpen: (id: string) => void }) {
+  const { maps, names, me, space } = useApp();
   if (!plans.length)
     return (
       <div className="empty">
@@ -93,15 +90,14 @@ function PlanGrid({ plans, onOpen, onChanged }: { plans: PlanRow[]; onOpen: (id:
                   onClick={async (e) => {
                     e.stopPropagation();
                     if (!confirm(`Delete "${p.title}"?`)) return;
-                    await sb()!.from("plans").delete().eq("id", p.id);
-                    onChanged();
+                    await db.del(space, "plan", p.id);
                   }}
                 >
                   <Trash2 size={15} />
                 </button>
               </div>
               <span className="small muted">
-                {p.map} · {p.side === "atk" ? "Attack" : "Defense"} · edited by {displayName(profiles, p.updated_by)}{" "}
+                {p.map} · {p.side === "atk" ? "Attack" : "Defense"} · edited by {displayName(names, p.updated_by, me)}{" "}
                 {new Date(p.updated_at).toLocaleDateString()}
               </span>
             </div>
@@ -122,13 +118,13 @@ function NewPlanButton({ folder, onCreated }: { folder: string | null; onCreated
         if (!title?.trim()) return;
         const map = maps[0]?.name ?? "Ascent";
         const data = { steps: [{ id: uid(), name: "Setup", note: "", objects: [] }] };
-        const { data: row, error } = await sb()!
-          .from("plans")
-          .insert({ title: title.trim(), map, side: "atk", folder_id: folder, team_id: space, data })
-          .select("id")
-          .single();
-        if (error) return showToast(error.message);
-        onCreated(row.id);
+        const id = newId();
+        try {
+          await db.put<Plan>(space, "plan", id, { title: title.trim(), map, side: "atk", folder_id: folder, data });
+        } catch (e) {
+          return showToast(String(e));
+        }
+        onCreated(id);
       }}
     >
       <Plus size={16} /> New plan
@@ -137,8 +133,7 @@ function NewPlanButton({ folder, onCreated }: { folder: string | null; onCreated
 }
 
 function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]; onClose: () => void }) {
-  const { session, maps, agents, profiles, showToast } = useApp();
-  const me = session!.user.id;
+  const { space, me, maps, agents, names, showToast } = useApp();
   const [plan, setPlan] = useState<PlanRow | null>(null);
   const [stepIdx, setStepIdx] = useState(0);
   const [tool, setTool] = useState<Tool>("select");
@@ -153,26 +148,19 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
   const lastLocalEdit = useRef(0);
 
   useEffect(() => {
-    sb()!
-      .from("plans")
-      .select("*")
-      .eq("id", id)
-      .single()
-      .then(({ data }) => data && setPlan(data as PlanRow));
-    // Live updates from teammates editing the same plan.
-    const ch = sb()!
-      .channel(`plan-${id}`)
-      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "plans", filter: `id=eq.${id}` }, (payload) => {
-        const row = payload.new as PlanRow;
-        if (row.updated_by === me && Date.now() - lastLocalEdit.current < 5000) return;
-        if (Date.now() - lastLocalEdit.current < 1200) return; // don't yank the board mid-edit
-        setPlan(row);
-      })
-      .subscribe();
-    return () => {
-      sb()!.removeChannel(ch);
-    };
-  }, [id, me]);
+    const load = (fromRemote: boolean) =>
+      db.list<Plan>(space, "plan").then((rows) => {
+        const r = rows.find((x) => x.id === id);
+        if (!r) return;
+        // Teammate edits arrive live; don't yank the board while you're mid-edit.
+        if (fromRemote && (r.author === me || Date.now() - lastLocalEdit.current < 1200)) return;
+        setPlan(toRow(r));
+      });
+    load(false);
+    return onEvent<{ team: string; collection: string; id: string }>("db-changed", (c) => {
+      if (c.team === space && c.collection === "plan" && c.id === id) load(true);
+    });
+  }, [id, me, space]);
 
   const save = useCallback(
     (next: PlanRow) => {
@@ -180,23 +168,16 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
       window.clearTimeout(saveTimer.current);
       saveTimer.current = window.setTimeout(async () => {
         setSaving("saving");
-        const { error } = await sb()!
-          .from("plans")
-          .update({
-            title: next.title,
-            map: next.map,
-            side: next.side,
-            folder_id: next.folder_id,
-            data: next.data,
-            updated_by: me,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", next.id);
-        if (error) showToast(error.message);
+        const { title, map, side, folder_id, data } = next;
+        try {
+          await db.put<Plan>(space, "plan", next.id, { title, map, side, folder_id, data });
+        } catch (e) {
+          showToast(String(e));
+        }
         setSaving("saved");
-      }, 700);
+      }, 400);
     },
-    [me, showToast],
+    [space, showToast],
   );
 
   const update = (patch: Partial<PlanRow>, recordHistory = false) => {
@@ -448,7 +429,7 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
             />
           </label>
           <span className="small muted">
-            Last edit by {displayName(profiles, plan.updated_by)}. Changes sync live to everyone in the team.
+            Last edit by {displayName(names, plan.updated_by, me)}. Changes sync live to teammates who are online, and to the rest next time you're both on.
           </span>
           <span className="small muted">
             Scroll to zoom, right-drag to pan. Double-click a step to rename it.

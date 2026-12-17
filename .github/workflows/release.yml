@@ -43,8 +43,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         with:
           tagName: v__VERSION__
           releaseName: FiveStack v__VERSION__
@@ -54,3 +52,34 @@ jobs:
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
+
+  # Optional always-on peer for people who want a 24/7 copy on another machine.
+  seed:
+    needs: build-windows
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            file: fivestack-seed.exe
+            asset: fivestack-seed-windows-x64.exe
+          - os: ubuntu-latest
+            file: fivestack-seed
+            asset: fivestack-seed-linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: crates/seed -> target
+      - name: Build seed
+        working-directory: crates/seed
+        run: cargo build --release
+      - name: Attach to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cp "crates/seed/target/release/${{ matrix.file }}" "${{ matrix.asset }}"
+          gh release upload "v$VERSION" "${{ matrix.asset }}" --clobber

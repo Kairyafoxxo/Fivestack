@@ -1,0 +1,18 @@
+[package]
+name = "fivestack-sync"
+version = "0.1.0"
+edition = "2021"
+description = "Peer-to-peer team sync for FiveStack"
+
+[dependencies]
+iroh = "1.7"
+sha2 = "0.11"
+data-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
+anyhow = "1"
+log = "0.4"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

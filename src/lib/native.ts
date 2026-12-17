@@ -22,6 +22,8 @@ export interface Settings {
   runInBackground: boolean;
   launchOnStartup: boolean;
   ffmpegPath: string | null;
+  displayName: string;
+  dataDir: string | null;
   detectedEncoder: EncoderPref | null;
 }
 
@@ -58,18 +60,9 @@ export const native = {
   deleteMedia: (path: string) => invoke<void>("delete_media", { path }),
   trimMedia: (path: string, start: number, end: number) =>
     invoke<string>("trim_media", { path, start, end }),
-  compressClip: (path: string, duration: number, targetMb: number) =>
-    invoke<string>("compress_clip", { path, duration, targetMb }),
+  dataDirInfo: () => invoke<{ path: string; sizeBytes: number }>("data_dir_info"),
+  moveDataDir: (dir: string) => invoke<void>("move_data_dir", { dir }),
   showInFolder: (path: string) => invoke<void>("show_in_folder", { path }),
-  uploadFile: (req: {
-    filePath: string;
-    supabaseUrl: string;
-    anonKey: string;
-    accessToken: string;
-    bucket: string;
-    objectPath: string;
-    uploadId: string;
-  }) => invoke<void>("upload_file", { req }),
 };
 
 export const fileUrl = (path: string) => convertFileSrc(path);

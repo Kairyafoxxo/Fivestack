@@ -7,7 +7,8 @@ A lightweight Windows app for a Valorant 5-stack that wants to take the game ser
 - **VOD review**: timestamped notes and drawings on your VODs and your team's, synced live.
 - **Strat planner**: every map with callouts, drag agents and utility on, draw arrows, smokes and paths, split a round into steps. Your whole team edits the same plan live.
 - **Lineup library**: folders and subfolders, filter by map, agent, side and site, see every lineup on the map, attach screenshots, clips or YouTube links.
-- **Team sharing**: make a team, send your stack the invite code, and everyone adds their own lineups, plans, clips and reviews.
+- **Team sharing, peer-to-peer**: make a team, send your stack the invite code, and everyone adds their own lineups, plans and reviews. No server, no accounts: every teammate keeps a full copy and apps sync directly (encrypted) whenever two of you are online. Leave one PC running in the tray for a 24/7 copy.
+- **Clips and VODs stay on your drive.** Share one by uploading it to YouTube as unlisted and pasting the link; the team gets live timestamped notes on it.
 - **Auto updates**: the app updates itself from GitHub Releases.
 
 ## Why it doesn't cost you FPS
@@ -25,7 +26,7 @@ Go to the [Releases page](../../releases/latest), download the file ending in `_
 
 ## Setup for the repo owner
 
-See [SETUP.md](SETUP.md). It takes about 10 minutes, once.
+See [SETUP.md](SETUP.md). It takes about 5 minutes, once.
 
 ## Development
 
@@ -47,9 +48,10 @@ Release a new version: `npm run release -- 0.2.0`. That bumps the version, tags 
 | `src-tauri/src/ffmpeg.rs` | Capture and encoder command lines, encoder auto-detect |
 | `src-tauri/src/audio.rs` | Desktop audio (WASAPI loopback) + mic mixing |
 | `src-tauri/src/game.rs` | Valorant process detection |
-| `src-tauri/src/lib.rs` | Tray, hotkeys, commands, window handling |
+| `src-tauri/src/lib.rs` | Tray, hotkeys, commands, window handling, data folder moves |
 | `src/pages/*` | Clips, VODs, Planner, Lineups, Team, Settings |
-| `supabase/schema.sql` | Database, row-level security and storage rules |
+| `crates/sync` | Peer-to-peer team sync (iroh QUIC, last-writer-wins records, invite tickets) |
+| `crates/seed` | Optional headless always-on peer |
 
 ## Credits and licences
 

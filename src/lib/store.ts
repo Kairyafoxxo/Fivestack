@@ -1,77 +1,51 @@
 import { create } from "zustand";
-import type { Session } from "@supabase/supabase-js";
-import { sb } from "./supabase";
+import { db, p2p, PERSONAL, type TeamInfo } from "./db";
 import { loadAgents, loadMaps, type Agent, type ValMap } from "./valorant";
-
-export interface Team {
-  id: string;
-  name: string;
-  owner_id: string;
-  invite_code: string;
-}
-
-export interface Profile {
-  id: string;
-  username: string;
-  riot_id: string | null;
-}
+import { isTauri } from "./native";
 
 interface AppStore {
-  session: Session | null;
-  teams: Team[];
-  profiles: Record<string, Profile>;
-  /** null = personal space, otherwise a team id. */
-  space: string | null;
+  me: string;
+  teams: TeamInfo[];
+  /** Display names by endpoint id, for the current space. */
+  names: Record<string, string>;
+  /** Team id, or "personal". */
+  space: string;
   maps: ValMap[];
   agents: Agent[];
   toast: string | null;
-  setSpace: (id: string | null) => void;
-  setSession: (s: Session | null) => void;
+  setSpace: (id: string) => void;
   refreshTeams: () => Promise<void>;
+  refreshNames: () => Promise<void>;
   loadGameData: () => Promise<void>;
   showToast: (msg: string) => void;
 }
 
 export const useApp = create<AppStore>((set, get) => ({
-  session: null,
+  me: "",
   teams: [],
-  profiles: {},
-  space: localStorage.getItem("fs.space") || null,
+  names: {},
+  space: localStorage.getItem("fs.space") || PERSONAL,
   maps: [],
   agents: [],
   toast: null,
   setSpace: (id) => {
-    if (id) localStorage.setItem("fs.space", id);
-    else localStorage.removeItem("fs.space");
+    localStorage.setItem("fs.space", id);
     set({ space: id });
-  },
-  setSession: (s) => {
-    set({ session: s });
-    if (s) get().refreshTeams();
-    else set({ teams: [], profiles: {} });
+    get().refreshNames();
   },
   refreshTeams: async () => {
-    const c = sb();
-    if (!c || !get().session) return;
-    const { data: teams } = await c.from("teams").select("*").order("created_at");
-    const list = (teams ?? []) as Team[];
-    const ids = list.map((t) => t.id);
-    const profiles: Record<string, Profile> = {};
-    if (ids.length) {
-      const { data: members } = await c.from("team_members").select("user_id").in("team_id", ids);
-      const userIds = [...new Set((members ?? []).map((m) => m.user_id as string))];
-      if (userIds.length) {
-        const { data: profs } = await c.from("profiles").select("*").in("id", userIds);
-        for (const p of (profs ?? []) as Profile[]) profiles[p.id] = p;
-      }
-    }
-    const me = get().session?.user.id;
-    if (me && !profiles[me]) {
-      const { data } = await c.from("profiles").select("*").eq("id", me).maybeSingle();
-      if (data) profiles[me] = data as Profile;
-    }
-    const space = get().space;
-    set({ teams: list, profiles, space: space && !ids.includes(space) ? null : space });
+    if (!isTauri()) return;
+    const { me, teams } = await p2p.info();
+    const space = teams.some((t) => t.id === get().space) ? get().space : PERSONAL;
+    set({ me, teams, space });
+    get().refreshNames();
+  },
+  refreshNames: async () => {
+    if (!isTauri()) return;
+    const members = await db.list<{ name: string }>(get().space, "member");
+    const names: Record<string, string> = {};
+    for (const m of members) names[m.id] = m.value.name;
+    set({ names });
   },
   loadGameData: async () => {
     if (get().maps.length) return;
@@ -90,18 +64,12 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 }));
 
-/** Restrict a query to the current space (personal or a team). */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function inSpace<Q extends { eq: any; is: any }>(q: Q, space: string | null, userId: string): Q {
-  return space ? q.eq("team_id", space) : q.is("team_id", null).eq("owner_id", userId);
-}
-
-/** Storage folder for the current space. */
-export function storagePrefix(space: string | null, userId: string) {
-  return space ?? `me-${userId}`;
-}
-
-export function displayName(profiles: Record<string, Profile>, id: string | null | undefined) {
+export function displayName(names: Record<string, string>, id: string | null | undefined, me?: string) {
   if (!id) return "someone";
-  return profiles[id]?.username ?? "teammate";
+  if (me && id === me) return "you";
+  return names[id] ?? "teammate";
+}
+
+export function spaceName(teams: TeamInfo[], space: string) {
+  return teams.find((t) => t.id === space)?.name ?? "Just me";
 }

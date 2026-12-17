@@ -1,14 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Circle, FolderOpen, Pencil, Scissors, Share2, Square, Trash2, Zap } from "lucide-react";
 import { Modal, Tabs, Topbar } from "../components/ui";
-import VideoReview from "../components/VideoReview";
+import ShareVideo from "../components/ShareVideo";
+import SharedVideos from "../components/SharedVideos";
 import { fileUrl, formatBytes, formatTime, native, onEvent, type MediaFile, type RecorderStatus } from "../lib/native";
-import { displayName, inSpace, useApp } from "../lib/store";
-import { sb } from "../lib/supabase";
-import { signedUrl, uploadLocalFile } from "../lib/media";
-
-/** Supabase's free plan caps a single upload at 50 MB. */
-export const SHARE_LIMIT_MB = 48;
+import { spaceName, useApp } from "../lib/store";
 
 export function RecorderControls({ status, setStatus }: { status: RecorderStatus | null; setStatus: (s: RecorderStatus) => void }) {
   const { showToast } = useApp();
@@ -60,7 +56,7 @@ export default function Clips({ status, setStatus }: { status: RecorderStatus | 
         )}
         <RecorderControls status={status} setStatus={setStatus} />
       </Topbar>
-      <div className="page">{tab === "mine" ? <LocalClips /> : <SharedClips />}</div>
+      <div className="page">{tab === "mine" ? <LocalClips /> : <SharedVideos kind="clip" />}</div>
     </>
   );
 }
@@ -102,32 +98,14 @@ function LocalClips() {
   );
 }
 
-export async function shareLocalVideo(
-  path: string,
-  size: number,
-  duration: number,
-  title: string,
-  space: string | null,
-  progress: (s: string) => void,
-) {
-  let file = path;
-  if (size > SHARE_LIMIT_MB * 1e6) {
-    progress("Compressing to fit");
-    file = await native.compressClip(path, duration, SHARE_LIMIT_MB - 2);
-  }
-  const storagePath = await uploadLocalFile(file, space, "clips", (p) => progress(`Uploading ${p}%`));
-  const { error } = await sb()!.from("clips").insert({ title, storage_path: storagePath, team_id: space, size });
-  if (error) throw new Error(error.message);
-}
-
 function LocalClipModal({ file, onClose, onChanged }: { file: MediaFile; onClose: () => void; onChanged: () => void }) {
-  const { session, space, teams, showToast } = useApp();
+  const { space, teams, showToast } = useApp();
   const v = useRef<HTMLVideoElement>(null);
+  const [sharing, setSharing] = useState(false);
   const [dur, setDur] = useState(0);
   const [inT, setIn] = useState(0);
   const [outT, setOut] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const spaceName = space ? teams.find((t) => t.id === space)?.name : "your account";
 
   const act = async (label: string, f: () => Promise<unknown>) => {
     setBusy(label);
@@ -188,93 +166,13 @@ function LocalClipModal({ file, onClose, onChanged }: { file: MediaFile; onClose
         >
           <Trash2 size={14} /> Delete
         </button>
-        <button
-          className="btn small primary"
-          disabled={!session || !!busy}
-          title={session ? `Share to ${spaceName}` : "Sign in on the Team tab to share"}
-          onClick={() =>
-            act("Sharing", async () => {
-              await shareLocalVideo(file.path, file.size, dur, file.name, space, setBusy);
-              showToast(`Shared to ${spaceName}`);
-            })
-          }
-        >
-          <Share2 size={14} /> Share to {spaceName}
+        <button className="btn small primary" onClick={() => setSharing(true)}>
+          <Share2 size={14} /> Share to {spaceName(teams, space)}
         </button>
       </div>
       {busy && <span className="muted small">{busy}...</span>}
+      {sharing && <ShareVideo kind="clip" localPath={file.path} defaultTitle={file.name} onClose={() => setSharing(false)} onDone={() => setSharing(false)} />}
     </Modal>
   );
 }
 
-interface ClipRow {
-  id: string;
-  title: string;
-  storage_path: string;
-  owner_id: string;
-  team_id: string | null;
-  created_at: string;
-}
-
-function SharedClips() {
-  const { session, space, profiles } = useApp();
-  const [rows, setRows] = useState<ClipRow[]>([]);
-  const [open, setOpen] = useState<ClipRow | null>(null);
-  const load = useCallback(async () => {
-    if (!session) return;
-    const { data } = await inSpace(sb()!.from("clips").select("*"), space, session.user.id).order("created_at", { ascending: false });
-    setRows((data ?? []) as ClipRow[]);
-  }, [session, space]);
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  if (!session) return <div className="empty">Sign in on the Team tab to see clips your stack shared.</div>;
-  if (!rows.length) return <div className="empty">Nothing shared here yet. Open a clip on this PC and hit Share.</div>;
-  return (
-    <>
-      <div className="grid">
-        {rows.map((r) => (
-          <div className="tile" key={r.id} onClick={() => setOpen(r)}>
-            <div className="thumb">▶</div>
-            <div className="meta">
-              <span className="title">{r.title}</span>
-              <span className="small muted">
-                {displayName(profiles, r.owner_id)} · {new Date(r.created_at).toLocaleDateString()}
-              </span>
-            </div>
-          </div>
-        ))}
-      </div>
-      {open && <SharedClipModal row={open} onClose={() => setOpen(null)} onDeleted={() => (setOpen(null), load())} />}
-    </>
-  );
-}
-
-function SharedClipModal({ row, onClose, onDeleted }: { row: ClipRow; onClose: () => void; onDeleted: () => void }) {
-  const { session } = useApp();
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    signedUrl(row.storage_path).then(setUrl);
-  }, [row.storage_path]);
-  return (
-    <Modal title={row.title} onClose={onClose}>
-      {url ? <VideoReview src={url} target={{ kind: "remote", targetKind: "clip", targetId: row.id, teamId: row.team_id }} /> : <span className="muted">Loading...</span>}
-      {session?.user.id === row.owner_id && (
-        <div className="row">
-          <button
-            className="btn small danger"
-            onClick={async () => {
-              if (!confirm("Remove this shared clip for everyone?")) return;
-              await sb()!.storage.from("media").remove([row.storage_path]);
-              await sb()!.from("clips").delete().eq("id", row.id);
-              onDeleted();
-            }}
-          >
-            <Trash2 size={14} /> Unshare
-          </button>
-        </div>
-      )}
-    </Modal>
-  );
-}

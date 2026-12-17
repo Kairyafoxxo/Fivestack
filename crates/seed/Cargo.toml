@@ -1,0 +1,18 @@
+[package]
+name = "fivestack-seed"
+version = "0.1.0"
+edition = "2021"
+description = "Always-on FiveStack peer: keeps a copy of your team's data and relays edits"
+
+[dependencies]
+fivestack-sync = { path = "../sync" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
+anyhow = "1"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

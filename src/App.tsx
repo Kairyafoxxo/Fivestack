@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Clapperboard, Crosshair, Film, Map, Settings as Cog, Users } from "lucide-react";
 import { useApp } from "./lib/store";
-import { sb } from "./lib/supabase";
 import { native, onEvent, isTauri, type RecorderStatus } from "./lib/native";
 import { checkForUpdate, type PendingUpdate } from "./lib/updater";
 import Clips from "./pages/Clips";
@@ -24,7 +23,7 @@ const NAV: { id: Page; label: string; icon: typeof Film }[] = [
 
 export default function App() {
   const [page, setPage] = useState<Page>((localStorage.getItem("fs.page") as Page) || "clips");
-  const { setSession, teams, space, setSpace, session, toast, loadGameData, showToast } = useApp();
+  const { teams, space, setSpace, toast, loadGameData, showToast, refreshTeams, refreshNames } = useApp();
   const [status, setStatus] = useState<RecorderStatus | null>(null);
   const [update, setUpdate] = useState<PendingUpdate | null>(null);
   const [updating, setUpdating] = useState(false);
@@ -35,13 +34,13 @@ export default function App() {
 
   useEffect(() => {
     loadGameData();
-    const c = sb();
-    if (c) {
-      c.auth.getSession().then(({ data }) => setSession(data.session));
-      const { data } = c.auth.onAuthStateChange((_e, s) => setSession(s));
-      return () => data.subscription.unsubscribe();
-    }
-  }, [setSession, loadGameData]);
+    refreshTeams();
+    const offs = [
+      onEvent("peers-changed", () => refreshTeams()),
+      onEvent<{ collection: string }>("db-changed", (c) => c.collection === "member" && refreshNames()),
+    ];
+    return () => offs.forEach((o) => o());
+  }, [loadGameData, refreshTeams, refreshNames]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -70,19 +69,17 @@ export default function App() {
           </button>
         ))}
         <div className="spacer" />
-        {session && (
-          <label className="field space-select">
-            Working in
-            <select className="input" value={space ?? ""} onChange={(e) => setSpace(e.target.value || null)}>
-              <option value="">Just me</option>
-              {teams.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+        <label className="field space-select">
+          Working in
+          <select className="input" value={space} onChange={(e) => setSpace(e.target.value)}>
+            {teams.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+                {!t.personal && ` (${t.online.length} online)`}
+              </option>
+            ))}
+          </select>
+        </label>
         <div className="col small muted" style={{ padding: "0 6px", gap: 6 }}>
           {status?.gameRunning && <span className="pill ok">Valorant running</span>}
           {status?.buffering ? (

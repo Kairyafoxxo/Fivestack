@@ -4,7 +4,8 @@ mod game;
 mod library;
 mod recorder;
 mod settings;
-mod upload;
+
+use fivestack_sync as sync;
 
 use recorder::{Recorder, Status};
 use settings::Settings;
@@ -416,27 +417,94 @@ async fn trim_media(app: AppHandle, path: String, start: f64, end: f64) -> CmdRe
     Ok(out.to_string_lossy().into_owned())
 }
 
-#[tauri::command]
-async fn compress_clip(app: AppHandle, path: String, duration: f64, target_mb: f64) -> CmdResult<String> {
-    let s = app.state::<AppState>().settings.lock().unwrap().clone();
-    let p = library::ensure_inside(&PathBuf::from(path), &[&s.clips_dir, &s.vods_dir]).map_err(err)?;
-    let enc = s.detected_encoder.unwrap_or(settings::EncoderPref::Cpu);
-    let dir = app.path().app_cache_dir().map_err(err)?.join("share");
-    std::fs::create_dir_all(&dir).map_err(err)?;
-    let out = dir.join(format!("share-{}.mp4", chrono::Local::now().timestamp_millis()));
-    let r = ffmpeg::compress(&s, enc, &p, duration, target_mb, &out);
-    if r.is_err() && enc != settings::EncoderPref::Cpu {
-        // GPU encoder hiccup: fall back to the CPU (only happens when sharing, never in game).
-        ffmpeg::compress(&s, settings::EncoderPref::Cpu, &p, duration, target_mb, &out).map_err(err)?;
-    } else {
-        r.map_err(err)?;
-    }
-    Ok(out.to_string_lossy().into_owned())
+// ---------------------------------------------------------------- p2p team sync
+
+type HubState<'a> = tauri::State<'a, std::sync::Arc<sync::Hub>>;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct P2pInfo {
+    me: String,
+    teams: Vec<sync::TeamInfo>,
 }
 
 #[tauri::command]
-async fn upload_file(app: AppHandle, req: upload::UploadRequest) -> CmdResult<()> {
-    upload::upload(app, req).await.map_err(err)
+async fn p2p_info(hub: HubState<'_>) -> CmdResult<P2pInfo> {
+    Ok(P2pInfo { me: hub.me().to_string(), teams: hub.teams().await })
+}
+
+#[tauri::command]
+async fn set_display_name(app: AppHandle, hub: HubState<'_>, name: String) -> CmdResult<()> {
+    let name = name.trim().chars().take(32).collect::<String>();
+    {
+        let st = app.state::<AppState>();
+        let mut s = st.settings.lock().unwrap();
+        s.display_name = name.clone();
+        settings::save(&app, &s).map_err(err)?;
+    }
+    hub.set_name(&name).await.map_err(err)
+}
+
+fn my_name(app: &AppHandle) -> String {
+    let n = app.state::<AppState>().settings.lock().unwrap().display_name.clone();
+    if n.is_empty() { "player".into() } else { n }
+}
+
+#[tauri::command]
+async fn team_create(app: AppHandle, hub: HubState<'_>, name: String) -> CmdResult<String> {
+    if name.trim().is_empty() {
+        return Err("Give the team a name".into());
+    }
+    hub.create_team(&name, &my_name(&app)).await.map_err(err)
+}
+
+#[tauri::command]
+async fn team_join(app: AppHandle, hub: HubState<'_>, ticket: String) -> CmdResult<String> {
+    let hub = hub.inner().clone();
+    hub.join(&ticket, &my_name(&app)).await.map_err(err)
+}
+
+#[tauri::command]
+async fn team_invite(hub: HubState<'_>, team: String) -> CmdResult<String> {
+    hub.invite(&team).await.map_err(err)
+}
+
+#[tauri::command]
+async fn team_leave(hub: HubState<'_>, team: String) -> CmdResult<()> {
+    hub.leave(&team).await.map_err(err)
+}
+
+#[tauri::command]
+async fn db_list(hub: HubState<'_>, team: String, collection: String) -> CmdResult<Vec<sync::Record>> {
+    Ok(hub.list(&team, &collection).await)
+}
+
+#[tauri::command]
+async fn db_put(hub: HubState<'_>, team: String, collection: String, id: String, value: serde_json::Value) -> CmdResult<sync::Record> {
+    if value.is_null() {
+        return Err("use db_delete".into());
+    }
+    hub.put(&team, &collection, &id, value).await.map_err(err)
+}
+
+#[tauri::command]
+async fn db_delete(hub: HubState<'_>, team: String, collection: String, id: String) -> CmdResult<()> {
+    hub.delete(&team, &collection, &id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn blob_put(hub: HubState<'_>, team: String, data: String, ext: String) -> CmdResult<String> {
+    use data_encoding::BASE64;
+    let bytes = BASE64.decode(data.as_bytes()).map_err(err)?;
+    hub.put_blob(&team, bytes, &ext).await.map_err(err)
+}
+
+#[tauri::command]
+fn blob_path(hub: HubState<'_>, hash: String) -> CmdResult<String> {
+    if !sync::ensure_blob_name(&hash) {
+        return Err("bad blob name".into());
+    }
+    Ok(hub.blob_dir().join(hash).to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -452,6 +520,88 @@ fn show_in_folder(path: String) -> CmdResult<()> {
     #[cfg(not(windows))]
     let _ = path;
     Ok(())
+}
+
+fn default_data_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("FiveStack"))
+        .join("data")
+}
+
+fn data_dir(app: &AppHandle, s: &Settings) -> PathBuf {
+    s.data_dir.clone().unwrap_or_else(|| default_data_dir(app))
+}
+
+fn dir_size(p: &std::path::Path) -> u64 {
+    std::fs::read_dir(p)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| match e.metadata() {
+                    Ok(m) if m.is_dir() => dir_size(&e.path()),
+                    Ok(m) => m.len(),
+                    Err(_) => 0,
+                })
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let dst = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &dst)?;
+        } else {
+            std::fs::copy(e.path(), dst)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DataDirInfo {
+    path: String,
+    size_bytes: u64,
+}
+
+#[tauri::command]
+fn data_dir_info(app: AppHandle) -> DataDirInfo {
+    let s = app.state::<AppState>().settings.lock().unwrap().clone();
+    let d = data_dir(&app, &s);
+    DataDirInfo { path: d.to_string_lossy().into_owned(), size_bytes: dir_size(&d) }
+}
+
+/// Move team data to another drive, then restart so sync uses the new place.
+#[tauri::command]
+async fn move_data_dir(app: AppHandle, dir: String) -> CmdResult<()> {
+    let s = app.state::<AppState>().settings.lock().unwrap().clone();
+    let old = data_dir(&app, &s);
+    let new = PathBuf::from(dir).join("FiveStack Data");
+    if new == old {
+        return Ok(());
+    }
+    if new.exists() && std::fs::read_dir(&new).map(|mut d| d.next().is_some()).unwrap_or(false) {
+        // Already has data (e.g. moving back): use it rather than overwrite.
+        if !new.join("node.key").exists() {
+            return Err(format!("{} isn't empty", new.display()));
+        }
+    } else {
+        copy_dir(&old, &new).map_err(|e| format!("Couldn't copy data: {e}"))?;
+    }
+    {
+        let st = app.state::<AppState>();
+        let mut cur = st.settings.lock().unwrap();
+        cur.data_dir = if new == default_data_dir(&app) { None } else { Some(new.clone()) };
+        settings::save(&app, &cur).map_err(err)?;
+    }
+    // Old copy goes to the Recycle Bin rather than being deleted outright.
+    let _ = trash::delete(&old);
+    app.state::<AppState>().quitting.store(true, Ordering::SeqCst);
+    stop_buffer_inner(&app);
+    app.restart();
 }
 
 // ---------------------------------------------------------------- entry
@@ -484,6 +634,17 @@ pub fn run() {
                 auto_started: AtomicBool::new(false),
             });
             allow_media_dirs(&handle, &s);
+            let data_dir = data_dir(&handle, &s);
+            let emitter = handle.clone();
+            let hub = sync::Hub::new(
+                std::sync::Arc::new(move |event: &str, payload: serde_json::Value| {
+                    let _ = emitter.emit(event, payload);
+                }),
+                data_dir,
+            );
+            let _ = handle.asset_protocol_scope().allow_directory(hub.blob_dir(), false);
+            tauri::async_runtime::spawn(hub.clone().run());
+            app.manage(hub);
             register_hotkeys(&handle);
             build_tray(&handle)?;
             spawn_game_watcher(handle.clone());
@@ -506,9 +667,20 @@ pub fn run() {
             rename_media,
             delete_media,
             trim_media,
-            upload_file,
-            compress_clip,
             show_in_folder,
+            p2p_info,
+            set_display_name,
+            team_create,
+            team_join,
+            team_invite,
+            team_leave,
+            db_list,
+            db_put,
+            db_delete,
+            blob_put,
+            blob_path,
+            data_dir_info,
+            move_data_dir,
         ])
         .build(tauri::generate_context!())
         .expect("error while building FiveStack");

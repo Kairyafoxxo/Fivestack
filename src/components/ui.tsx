@@ -60,12 +60,3 @@ export function Tabs<T extends string>({
     </div>
   );
 }
-
-export function NeedsAccount({ what }: { what: string }) {
-  return (
-    <div className="empty">
-      <strong>Sign in to use {what}</strong>
-      <span>Go to the Team tab to sign in. Your plans and lineups are saved to your account so your stack can see them.</span>
-    </div>
-  );
-}

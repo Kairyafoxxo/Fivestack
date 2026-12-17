@@ -25,13 +25,12 @@ trash = "5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
-tokio = { version = "1", features = ["fs", "io-util"] }
-tokio-util = { version = "0.7", features = ["io"] }
+tokio = { version = "1", features = ["fs", "io-util", "sync", "time", "macros"] }
 anyhow = "1"
-futures-util = { version = "0.3", default-features = false }
 log = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+data-encoding = "2.11.1"
+fivestack-sync = { version = "0.1.0", path = "../crates/sync" }
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.18"
