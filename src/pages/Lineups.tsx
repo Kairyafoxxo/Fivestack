@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
-import { ImagePlus, Link2, Plus, Trash2 } from "lucide-react";
+import { BookOpen, ImagePlus, Link2, Plus, Trash2 } from "lucide-react";
+import CommonLibrary from "../components/CommonLibrary";
 import FolderTree, { type FolderRow, type FolderSel } from "../components/FolderTree";
 import MapCanvas from "../components/MapCanvas";
 import { Modal, Tabs, Topbar } from "../components/ui";
@@ -48,6 +49,7 @@ export default function Lineups() {
   const [view, setView] = useState<"grid" | "map">("grid");
   const [editing, setEditing] = useState<Partial<Lineup> | null>(null);
   const [viewing, setViewing] = useState<Lineup | null>(null);
+  const [common, setCommon] = useState(false);
 
   const shown = useMemo(
     () =>
@@ -75,6 +77,9 @@ export default function Lineups() {
             { id: "map", label: "On the map" },
           ]}
         />
+        <button className="btn" onClick={() => setCommon(true)}>
+          <BookOpen size={16} /> Common lineups
+        </button>
         <button
           className="btn primary"
           onClick={() =>
@@ -166,6 +171,7 @@ export default function Lineups() {
           )}
         </div>
       </div>
+      {common && <CommonLibrary onClose={() => setCommon(false)} />}
       {editing && <LineupEditor initial={editing} folders={folders} onClose={() => setEditing(null)} onSaved={() => setEditing(null)} />}
       {viewing && (
         <LineupViewer
