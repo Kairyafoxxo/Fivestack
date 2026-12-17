@@ -87,7 +87,7 @@ export default function App() {
           ) : (
             <span className="pill">Buffer off</span>
           )}
-          {vodSince && <span className="pill live">Recording VOD since {vodSince.toLocaleTimeString()}</span>}
+          {vodSince && <span className="pill live">VOD rec since {vodSince.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>}
         </div>
       </aside>
       <div className="main">
