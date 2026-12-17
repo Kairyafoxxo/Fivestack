@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "FiveStack",
+  "version": "0.1.0",
+  "identifier": "gg.fivestack.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost https://*.valorant-api.com https://*.supabase.co data: blob:; media-src 'self' asset: http://asset.localhost https://*.supabase.co blob:; connect-src 'self' ipc: http://ipc.localhost https://*.supabase.co wss://*.supabase.co https://valorant-api.com; style-src 'self' 'unsafe-inline'; frame-src https://www.youtube-nocookie.com https://www.youtube.com; script-src 'self'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "externalBin": ["binaries/ffmpeg"],
+    "publisher": "FiveStack",
+    "shortDescription": "Clips, VODs, strats and lineups for your 5-stack",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "compression": "lzma"
+      },
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNBNERFOTQ0QkE0NTQzRjEKUldUeFEwVzZST2xOT201N3Y5K0g5YSttTUdRclZ1WEIwakNJY0R3d2dMLzhqdS9UTnRPTnB6WGsK",
+      "endpoints": [
+        "https://github.com/Kairyafoxxo/fivestack/releases/latest/download/latest.json"
+      ],
+      "windows": { "installMode": "passive" }
+    }
+  }
+}
