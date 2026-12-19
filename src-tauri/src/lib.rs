@@ -235,6 +235,9 @@ fn show_main_window(app: &AppHandle) {
         .title("FiveStack")
         .inner_size(1280.0, 800.0)
         .min_inner_size(960.0, 600.0)
+        // Tauri's own file-drop handler swallows HTML drag and drop on Windows,
+        // which breaks dragging agents/abilities onto the planner.
+        .disable_drag_drop_handler()
         .build();
 }
 

@@ -1,3 +1,4 @@
+import { ask } from "../components/dialogs";
 import { useEffect, useState } from "react";
 import { Copy, Crown, Wifi, WifiOff } from "lucide-react";
 import { Topbar } from "../components/ui";
@@ -186,7 +187,7 @@ function TeamCard({ team }: { team: TeamInfo }) {
         <button
           className="btn small danger"
           onClick={async () => {
-            if (!confirm(`Leave ${team.name}? Your copy of its plans and lineups is removed from this PC.`)) return;
+            if (!(await ask(`Leave ${team.name}?`, { message: "Your copy of its plans and lineups is removed from this PC.", ok: "Leave team" }))) return;
             try {
               await p2p.leave(team.id);
               await refreshTeams();

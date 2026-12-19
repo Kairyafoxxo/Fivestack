@@ -1,5 +1,6 @@
-import { useRef, useState, type ReactNode, type PointerEvent as RPE, type WheelEvent as RWE } from "react";
+import { useEffect, useRef, useState, type ReactNode, type PointerEvent as RPE, type WheelEvent as RWE } from "react";
 import type { Callout } from "../lib/valorant";
+import type { DropDetail } from "../lib/dnd";
 
 export interface Pt {
   x: number;
@@ -38,6 +39,24 @@ export default function MapCanvas(p: Props) {
     return p.flipped ? { x: 1000 - r.x, y: 1000 - r.y } : { x: r.x, y: r.y };
   };
 
+  // Drops from the palette (see lib/dnd.ts).
+  const onDropRef = useRef(p.onDropData);
+  onDropRef.current = p.onDropData;
+  useEffect(() => {
+    const h = (e: Event) => {
+      const d = (e as CustomEvent<DropDetail>).detail;
+      const el = svg.current;
+      if (!el || !onDropRef.current) return;
+      const r = el.getBoundingClientRect();
+      if (d.clientX < r.left || d.clientX > r.right || d.clientY < r.top || d.clientY > r.bottom) return;
+      onDropRef.current(d.data, toBoardRef.current(d.clientX, d.clientY));
+    };
+    window.addEventListener("fs-drop", h);
+    return () => window.removeEventListener("fs-drop", h);
+  }, []);
+  const toBoardRef = useRef(toBoard);
+  toBoardRef.current = toBoard;
+
   const wheel = (e: RWE<SVGSVGElement>) => {
     const f = e.deltaY > 0 ? 1.12 : 1 / 1.12;
     const s = Math.min(1400, Math.max(200, view.s * f));
@@ -62,9 +81,12 @@ export default function MapCanvas(p: Props) {
       onPointerDown={(e) => {
         if (e.button === 1 || e.button === 2) {
           pan.current = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
-          (e.target as Element).setPointerCapture?.(e.pointerId);
+          svg.current?.setPointerCapture?.(e.pointerId);
           return;
         }
+        if (e.button !== 0) return;
+        // Keep receiving moves/up while drawing even if the pointer leaves the map.
+        svg.current?.setPointerCapture?.(e.pointerId);
         p.onDown?.(toBoard(e.clientX, e.clientY), e);
       }}
       onPointerMove={(e) => {
@@ -86,12 +108,6 @@ export default function MapCanvas(p: Props) {
           return;
         }
         p.onUp?.(toBoard(e.clientX, e.clientY), e);
-      }}
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        e.preventDefault();
-        const d = e.dataTransfer.getData("text/plain");
-        if (d) p.onDropData?.(d, toBoard(e.clientX, e.clientY));
       }}
     >
       <g transform={p.flipped ? "rotate(180 500 500)" : undefined}>

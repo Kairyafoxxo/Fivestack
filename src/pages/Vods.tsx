@@ -1,3 +1,4 @@
+import { ask } from "../components/dialogs";
 import { useCallback, useEffect, useState } from "react";
 import { Circle, FolderOpen, Share2, Square, Trash2 } from "lucide-react";
 import { Modal, Tabs, Topbar } from "../components/ui";
@@ -89,7 +90,7 @@ function LocalVodModal({ file, onClose, onChanged }: { file: MediaFile; onClose:
         <button
           className="btn small danger"
           onClick={async () => {
-            if (!confirm("Move this VOD to the Recycle Bin?")) return;
+            if (!(await ask("Delete this VOD?", { message: "It goes to the Recycle Bin.", ok: "Delete" }))) return;
             await native.deleteMedia(file.path);
             onChanged();
           }}

@@ -1,3 +1,4 @@
+import { ask, askText } from "../components/dialogs";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Circle, FolderOpen, Pencil, Scissors, Share2, Square, Trash2, Zap } from "lucide-react";
 import { Modal, Tabs, Topbar } from "../components/ui";
@@ -153,8 +154,8 @@ function LocalClipModal({ file, onClose, onChanged }: { file: MediaFile; onClose
         </button>
         <button
           className="btn small"
-          onClick={() => {
-            const name = prompt("Rename clip", file.name);
+          onClick={async () => {
+            const name = await askText("Rename clip", { label: "Name", value: file.name });
             if (name) act("Renaming", async () => (await native.renameMedia(file.path, name), onChanged()));
           }}
         >
@@ -162,7 +163,7 @@ function LocalClipModal({ file, onClose, onChanged }: { file: MediaFile; onClose
         </button>
         <button
           className="btn small danger"
-          onClick={() => confirm("Move this clip to the Recycle Bin?") && act("Deleting", async () => (await native.deleteMedia(file.path), onChanged()))}
+          onClick={async () => (await ask("Delete this clip?", { message: "It goes to the Recycle Bin.", ok: "Delete" })) && act("Deleting", async () => (await native.deleteMedia(file.path), onChanged()))}
         >
           <Trash2 size={14} /> Delete
         </button>

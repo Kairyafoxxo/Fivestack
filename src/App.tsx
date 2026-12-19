@@ -1,3 +1,4 @@
+import { DialogHost } from "./components/dialogs";
 import { useEffect, useState } from "react";
 import { Clapperboard, Crosshair, Film, Map, Settings as Cog, Users } from "lucide-react";
 import { useApp } from "./lib/store";
@@ -123,6 +124,7 @@ export default function App() {
         {page === "settings" && <SettingsPage onUpdate={setUpdate} />}
       </div>
       {toast && <div className="toast">{toast}</div>}
+      <DialogHost />
     </div>
   );
 }

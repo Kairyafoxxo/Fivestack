@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { askText } from "./dialogs";
+import { useEffect, useRef, useState } from "react";
 import MapCanvas, { type Pt } from "./MapCanvas";
 import type { Agent, ValMap } from "../lib/valorant";
 
@@ -27,6 +28,9 @@ interface Props {
   flipped?: boolean;
   showCallouts?: boolean;
   readOnly?: boolean;
+  /** Palette item armed for click-to-place (same shape as drop data). */
+  stamp?: { type: "agent" | "ability"; agent: string; slot?: string; side: Side } | null;
+  onStamped?: () => void;
 }
 
 const SPIKE =
@@ -69,23 +73,55 @@ function move(o: BoardObj, dx: number, dy: number): BoardObj {
 export default function Board(p: Props) {
   const [draft, setDraft] = useState<BoardObj | null>(null);
   const drag = useRef<{ id: string; last: Pt } | null>(null);
-  const objs = p.objects;
+  // While moving or erasing, edits live here and are committed once on release,
+  // so one drag is one undo step and one save.
+  const [live, setLive] = useState<BoardObj[] | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const objs = live ?? p.objects;
   const agentById = (id: string) => p.agents.find((a) => a.uuid === id);
   const upright = (x: number, y: number) => (p.flipped ? `rotate(180 ${x} ${y})` : undefined);
 
   const commit = (next: BoardObj[]) => p.onChange?.(next);
 
+  // Delete / Backspace removes the selected piece.
+  const objsRef = useRef(objs);
+  objsRef.current = objs;
+  useEffect(() => {
+    if (p.readOnly) return;
+    const k = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest("input, textarea, select, .modal")) return;
+      if ((e.key === "Delete" || e.key === "Backspace") && selected) {
+        e.preventDefault();
+        commit(objsRef.current.filter((o) => o.id !== selected));
+        setSelected(null);
+      }
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  });
+  useEffect(() => setSelected(null), [p.tool]);
+
   const down = (pt: Pt) => {
+    if (p.readOnly) return;
+    if (p.stamp) {
+      drop(JSON.stringify(p.stamp), pt);
+      p.onStamped?.();
+      return;
+    }
     if (p.readOnly) return;
     switch (p.tool) {
       case "select": {
         const hit = [...objs].reverse().find((o) => hitTest(o, pt));
-        if (hit) drag.current = { id: hit.id, last: pt };
+        setSelected(hit?.id ?? null);
+        if (hit) {
+          drag.current = { id: hit.id, last: pt };
+          setLive(objs);
+        }
         break;
       }
       case "erase": {
         const hit = [...objs].reverse().find((o) => hitTest(o, pt));
-        if (hit) commit(objs.filter((o) => o.id !== hit.id));
+        setLive(hit ? objs.filter((o) => o.id !== hit.id) : objs);
         drag.current = { id: "__erase", last: pt };
         break;
       }
@@ -102,8 +138,10 @@ export default function Board(p: Props) {
         commit([...objs.filter((o) => o.kind !== "spike"), { id: uid(), kind: "spike", x: pt.x, y: pt.y }]);
         break;
       case "text": {
-        const text = prompt("Text");
-        if (text) commit([...objs, { id: uid(), kind: "text", x: pt.x, y: pt.y, text, color: p.color }]);
+        const color = p.color;
+        askText("Add text", { placeholder: "e.g. Smoke here, wait for flash", ok: "Add" }).then(
+          (text) => text && commit([...objs, { id: uid(), kind: "text", x: pt.x, y: pt.y, text, color }]),
+        );
         break;
       }
     }
@@ -113,14 +151,14 @@ export default function Board(p: Props) {
     if (drag.current) {
       if (drag.current.id === "__erase") {
         const hit = objs.find((o) => hitTest(o, pt));
-        if (hit) commit(objs.filter((o) => o.id !== hit.id));
+        if (hit) setLive(objs.filter((o) => o.id !== hit.id));
         return;
       }
       const { id, last } = drag.current;
       const dx = pt.x - last.x;
       const dy = pt.y - last.y;
       drag.current.last = pt;
-      commit(objs.map((o) => (o.id === id ? move(o, dx, dy) : o)));
+      setLive(objs.map((o) => (o.id === id ? move(o, dx, dy) : o)));
       return;
     }
     if (!draft) return;
@@ -130,7 +168,11 @@ export default function Board(p: Props) {
   };
 
   const up = () => {
-    drag.current = null;
+    if (drag.current) {
+      drag.current = null;
+      if (live && live !== p.objects) commit(live);
+      setLive(null);
+    }
     if (draft) {
       const tiny =
         (draft.kind === "arrow" && Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) < 8) ||
@@ -211,7 +253,7 @@ export default function Board(p: Props) {
     }
   };
 
-  const cursor = p.readOnly ? "default" : p.tool === "select" ? "move" : p.tool === "erase" ? "not-allowed" : "crosshair";
+  const cursor = p.readOnly ? "default" : p.stamp ? "copy" : p.tool === "select" ? "move" : p.tool === "erase" ? "not-allowed" : "crosshair";
 
   return (
     <MapCanvas
@@ -226,6 +268,12 @@ export default function Board(p: Props) {
       cursor={cursor}
     >
       {objs.map((o) => render(o))}
+      {selected && p.tool === "select" && (() => {
+        const o = objs.find((x) => x.id === selected);
+        if (!o || !("x" in o)) return null;
+        const r = o.kind === "circle" ? o.r + 4 : 22;
+        return <circle cx={o.x} cy={o.y} r={r} fill="none" stroke="#fff" strokeWidth={1.5} strokeDasharray="4 3" style={{ pointerEvents: "none" }} />;
+      })()}
       {draft && render(draft, true)}
     </MapCanvas>
   );

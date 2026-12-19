@@ -134,3 +134,8 @@ label.field { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; align-items: start; }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
 .switch input { width: 18px; height: 18px; accent-color: var(--accent); }
+.drag-ghost { position: fixed; left: 0; top: 0; width: 36px; height: 36px; border-radius: 50%; background: #111; border: 2px solid var(--accent); pointer-events: none; z-index: 1000; display: grid; place-items: center; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+.drag-ghost img { width: 30px; height: 30px; border-radius: 50%; }
+body.dragging, body.dragging * { cursor: grabbing !important; }
+.agent-grid img, .ability-row button { touch-action: none; -webkit-user-drag: none; }
+.ability-row button.armed { outline: 2px solid var(--accent); }

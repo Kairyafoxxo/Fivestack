@@ -1,3 +1,4 @@
+import { ask } from "../components/dialogs";
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -301,7 +302,7 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
                   onClick={async () => {
                     const d = await open({ directory: true });
                     if (typeof d !== "string") return;
-                    if (!confirm(`Move your FiveStack data to ${d}? The app restarts when it's done.`)) return;
+                    if (!(await ask("Move your FiveStack data?", { message: `It moves to ${d}. The app restarts when it's done.`, ok: "Move", danger: false }))) return;
                     setMoving(true);
                     try {
                       await native.moveDataDir(d);

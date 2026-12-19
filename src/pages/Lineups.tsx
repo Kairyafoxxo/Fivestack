@@ -1,3 +1,4 @@
+import { ask, askText } from "../components/dialogs";
 import { useMemo, useRef, useState } from "react";
 import { BookOpen, ImagePlus, Link2, Plus, Trash2 } from "lucide-react";
 import CommonLibrary from "../components/CommonLibrary";
@@ -261,7 +262,7 @@ function LineupViewer({ l, onClose, onEdit, onDeleted }: { l: Lineup; onClose: (
             <button
               className="btn danger"
               onClick={async () => {
-                if (!confirm("Delete this lineup for the whole team?")) return;
+                if (!(await ask("Delete this lineup?", { message: "It's deleted for the whole team.", ok: "Delete" }))) return;
                 await db.del(space, "lineup", l.id);
                 onDeleted();
               }}
@@ -435,8 +436,8 @@ function LineupEditor({
             </button>
             <button
               className="btn"
-              onClick={() => {
-                const url = prompt("YouTube or other link");
+              onClick={async () => {
+                const url = await askText("Add a link", { label: "YouTube or other link", placeholder: "https://youtu.be/...", ok: "Add" });
                 if (!url) return;
                 set({ media: [...(l.media ?? []), { kind: youtubeId(url) ? "youtube" : "link", src: url }] });
               }}

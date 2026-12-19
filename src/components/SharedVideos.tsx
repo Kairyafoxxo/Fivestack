@@ -1,3 +1,4 @@
+import { ask } from "./dialogs";
 import { useMemo, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Plus, Trash2 } from "lucide-react";
@@ -69,7 +70,7 @@ export default function SharedVideos({ kind }: { kind: "clip" | "vod" }) {
             <button
               className="btn small danger"
               onClick={async () => {
-                if (!confirm("Remove this from the team? Its notes are removed too.")) return;
+                if (!(await ask("Remove this video from the team?", { message: "Its review notes are removed too.", ok: "Remove" }))) return;
                 const notes = await db.list<{ target: string }>(space, "note");
                 for (const n of notes.filter((n) => n.value.target === open.id)) await db.del(space, "note", n.id);
                 await db.del(space, "video", open.id);

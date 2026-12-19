@@ -1,3 +1,5 @@
+import { startPaletteDrag, justDragged } from "../lib/dnd";
+import { ask, askText } from "../components/dialogs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft, ArrowUpRight, Circle, Copy, Eraser, MousePointer2, Pen, Plus, Redo2, RotateCw, Trash2, Type, Undo2, Bomb, Tag,
@@ -89,7 +91,7 @@ function PlanGrid({ plans, onOpen }: { plans: PlanRow[]; onOpen: (id: string) =>
                   title="Delete"
                   onClick={async (e) => {
                     e.stopPropagation();
-                    if (!confirm(`Delete "${p.title}"?`)) return;
+                    if (!(await ask(`Delete "${p.title}"?`, { message: "It's deleted for the whole team.", ok: "Delete" }))) return;
                     await db.del(space, "plan", p.id);
                   }}
                 >
@@ -114,7 +116,7 @@ function NewPlanButton({ folder, onCreated }: { folder: string | null; onCreated
     <button
       className="btn primary"
       onClick={async () => {
-        const title = prompt("Plan name (e.g. 'A split default')");
+        const title = await askText("New plan", { label: "Name", placeholder: "e.g. A split default", ok: "Create" });
         if (!title?.trim()) return;
         const map = maps[0]?.name ?? "Ascent";
         const data = { steps: [{ id: uid(), name: "Setup", note: "", objects: [] }] };
@@ -140,6 +142,8 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
   const [color, setColor] = useState(COLORS[0]);
   const [paletteSide, setPaletteSide] = useState<Side>("atk");
   const [agentSel, setAgentSel] = useState<string | null>(null);
+  // Click-to-place: an agent places once, an ability stays armed until Esc.
+  const [stamp, setStamp] = useState<{ type: "agent" | "ability"; agent: string; slot?: string; side: Side } | null>(null);
   const [flipped, setFlipped] = useState(false);
   const [callouts, setCallouts] = useState(true);
   const [saving, setSaving] = useState<"saved" | "saving" | "dirty">("saved");
@@ -213,12 +217,14 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).tagName.match(/INPUT|TEXTAREA|SELECT/)) return;
+      if (document.querySelector(".modal")) return;
+      if (e.key === "Escape" && stamp) return setStamp(null);
       if (e.ctrlKey && e.key.toLowerCase() === "z") (e.shiftKey ? redo : undo)();
       else if (e.ctrlKey && e.key.toLowerCase() === "y") redo();
       else if (!e.ctrlKey) {
         const map: Record<string, Tool> = { v: "select", p: "pen", a: "arrow", c: "circle", t: "text", e: "erase", s: "spike" };
         const t = map[e.key.toLowerCase()];
-        if (t) setTool(t);
+        if (t) (setTool(t), setStamp(null));
       }
     };
     window.addEventListener("keydown", k);
@@ -233,7 +239,8 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
   const step = steps[Math.min(stepIdx, steps.length - 1)];
   const setObjects = (objs: BoardObj[]) => setSteps(steps.map((s) => (s.id === step.id ? { ...s, objects: objs } : s)));
 
-  const drag = (data: object) => (e: React.DragEvent) => e.dataTransfer.setData("text/plain", JSON.stringify(data));
+  type Stamp = NonNullable<React.ComponentProps<typeof Board>["stamp"]>;
+  const sameStamp = (a: Stamp | null, b: Stamp) => !!a && a.type === b.type && a.agent === b.agent && a.slot === b.slot;
 
   const tools: { id: Tool; icon: typeof Pen; label: string }[] = [
     { id: "select", icon: MousePointer2, label: "Move (V)" },
@@ -260,17 +267,22 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
               Defenders
             </button>
           </div>
-          <span className="small muted">Drag an agent onto the map, or pick one to see its utility.</span>
+          <span className="small muted">Drag an agent or ability onto the map, or click it and then click the map. Esc stops placing.</span>
           <div className="agent-grid">
             {agents.map((a) => (
               <img
                 key={a.uuid}
                 src={a.icon}
                 title={a.name}
-                draggable
+                draggable={false}
                 className={agentSel === a.uuid ? "sel" : ""}
-                onClick={() => setAgentSel(a.uuid)}
-                onDragStart={drag({ type: "agent", agent: a.uuid, side: paletteSide })}
+                onPointerDown={(e) => startPaletteDrag(e, { type: "agent", agent: a.uuid, side: paletteSide }, a.icon)}
+                onClick={() => {
+                  if (justDragged()) return setAgentSel(a.uuid);
+                  const st: Stamp = { type: "agent", agent: a.uuid, side: paletteSide };
+                  setAgentSel(a.uuid);
+                  setStamp(sameStamp(stamp, st) ? null : st);
+                }}
               />
             ))}
           </div>
@@ -281,11 +293,16 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
                 {agent.abilities.map((ab) => (
                   <button
                     key={ab.slot}
-                    title={`${ab.name} (drag onto map)`}
-                    draggable
-                    onDragStart={drag({ type: "ability", agent: agent.uuid, slot: ab.slot, side: paletteSide })}
+                    title={`${ab.name}: drag onto the map, or click then click the map`}
+                    className={sameStamp(stamp, { type: "ability", agent: agent.uuid, slot: ab.slot, side: paletteSide }) ? "armed" : ""}
+                    onPointerDown={(e) => startPaletteDrag(e, { type: "ability", agent: agent.uuid, slot: ab.slot, side: paletteSide }, ab.icon)}
+                    onClick={() => {
+                      if (justDragged()) return;
+                      const st: Stamp = { type: "ability", agent: agent.uuid, slot: ab.slot, side: paletteSide };
+                      setStamp(sameStamp(stamp, st) ? null : st);
+                    }}
                   >
-                    <img src={ab.icon} />
+                    <img src={ab.icon} draggable={false} />
                     <span>{SLOT_KEYS[ab.slot] ?? ""}</span>
                   </button>
                 ))}
@@ -297,7 +314,7 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
         <div className="board-stage">
           <div className="board-toolbar">
             {tools.map((t) => (
-              <button key={t.id} className={"icon-btn" + (tool === t.id ? " active" : "")} title={t.label} onClick={() => setTool(t.id)}>
+              <button key={t.id} className={"icon-btn" + (tool === t.id && !stamp ? " active" : "")} title={t.label} onClick={() => (setTool(t.id), setStamp(null))}>
                 <t.icon size={17} />
               </button>
             ))}
@@ -319,10 +336,10 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
             <button className={"icon-btn" + (flipped ? " active" : "")} title="Rotate map" onClick={() => setFlipped(!flipped)}>
               <RotateCw size={17} />
             </button>
-            <button className="btn small danger" onClick={() => confirm("Clear this step?") && setObjects([])}>
-              Clear step
+            <button className="icon-btn" title="Clear this step" onClick={async () => (await ask("Clear this step?", { message: "Everything drawn on this step is removed.", ok: "Clear" })) && setObjects([])}>
+              <Trash2 size={17} />
             </button>
-            <span className="small muted" style={{ minWidth: 60, textAlign: "right" }}>
+            <span className="small muted" style={{ flexShrink: 0, paddingLeft: 4 }}>
               {saving === "saved" ? "Saved" : "Saving..."}
             </span>
           </div>
@@ -335,6 +352,8 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
             color={color}
             flipped={flipped}
             showCallouts={callouts}
+            stamp={stamp}
+            onStamped={() => stamp?.type === "agent" && setStamp(null)}
           />
           <div className="steps">
             {steps.map((s, i) => (
@@ -342,8 +361,8 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
                 key={s.id}
                 className={"step" + (s.id === step.id ? " active" : "")}
                 onClick={() => setStepIdx(i)}
-                onDoubleClick={() => {
-                  const name = prompt("Step name", s.name);
+                onDoubleClick={async () => {
+                  const name = await askText("Rename step", { label: "Name", value: s.name });
                   if (name) setSteps(steps.map((x) => (x.id === s.id ? { ...x, name } : x)));
                 }}
               >
@@ -373,8 +392,8 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
             {steps.length > 1 && (
               <button
                 className="btn small danger"
-                onClick={() => {
-                  if (!confirm(`Delete step "${step.name}"?`)) return;
+                onClick={async () => {
+                  if (!(await ask(`Delete step "${step.name}"?`, { ok: "Delete" }))) return;
                   setSteps(steps.filter((s) => s.id !== step.id));
                   setStepIdx(Math.max(0, stepIdx - 1));
                 }}

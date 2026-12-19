@@ -1,3 +1,4 @@
+import { ask, askText } from "./dialogs";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Folder, FolderPlus, Inbox, Pencil, Trash2 } from "lucide-react";
 import { db, newId, useCollection } from "../lib/db";
@@ -41,21 +42,21 @@ export default function FolderTree({
   }, [folders, onFolders]);
 
   const add = async (parent: string | null) => {
-    const name = prompt(parent ? "Subfolder name" : "Folder name");
+    const name = await askText(parent ? "New subfolder" : "New folder", { label: "Name", ok: "Create" });
     if (!name?.trim()) return;
     await db.put(space, "folder", newId(), { name: name.trim(), kind, parent_id: parent });
     if (parent) setOpen((o) => ({ ...o, [parent]: true }));
   };
 
   const rename = async (f: FolderRow) => {
-    const name = prompt("Rename folder", f.name);
+    const name = await askText("Rename folder", { label: "Name", value: f.name });
     if (!name?.trim()) return;
     const { id, ...rest } = f;
     await db.put(space, "folder", id, { ...rest, name: name.trim() });
   };
 
   const remove = async (f: FolderRow) => {
-    if (!confirm(`Delete folder "${f.name}" and its subfolders? Items inside move to Unfiled.`)) return;
+    if (!(await ask(`Delete folder "${f.name}"?`, { message: "Its subfolders are deleted too. Anything inside moves to Unfiled.", ok: "Delete" }))) return;
     const doomed = new Set([f.id]);
     let grew = true;
     while (grew) {
