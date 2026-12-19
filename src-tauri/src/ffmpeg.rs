@@ -197,8 +197,9 @@ pub fn replay_args(settings: &Settings, enc: EncoderPref, mode: u8, segment_dir:
     a.extend(
         [
             // Raw PCM input options: -sample_rate/-ch_layout (newer ffmpeg
-            // builds reject the old -ar/-ac spelling for raw input).
-            "-thread_queue_size", "1024", "-f", "f32le", "-sample_rate", "48000", "-ch_layout", "stereo", "-i",
+            // builds reject the old -ar/-ac spelling for raw input). No input
+            // -thread_queue_size: ffmpeg 9 only accepts it on outputs.
+            "-f", "f32le", "-sample_rate", "48000", "-ch_layout", "stereo", "-i",
             "pipe:0", "-map", "0:v", "-map", "1:a",
         ]
         .map(String::from),
