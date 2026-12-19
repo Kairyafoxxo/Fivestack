@@ -1,6 +1,6 @@
 [package]
 name = "fivestack"
-version = "0.1.1"
+version = "0.1.2"
 description = "Lightweight Valorant 5-stack companion"
 authors = ["Kairyafoxxo"]
 edition = "2021"
