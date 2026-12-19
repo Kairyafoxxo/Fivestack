@@ -23,6 +23,6 @@ const run = (c) => execSync(c, { stdio: "inherit" });
 run("npm install --package-lock-only --ignore-scripts");
 run("git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml");
 run(`git commit -m "Release v${v}"`);
-run(`git tag v${v}`);
+run(`git tag -a v${v} -m "v${v}"`);
 run("git push --follow-tags");
 console.log(`Tagged v${v}. Watch the build under the Actions tab.`);
