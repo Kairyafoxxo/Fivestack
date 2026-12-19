@@ -1,11 +1,12 @@
 import { create } from "zustand";
-import { db, p2p, PERSONAL, type TeamInfo } from "./db";
+import { db, p2p, PERSONAL, type NetStatus, type TeamInfo } from "./db";
 import { loadAgents, loadMaps, type Agent, type ValMap } from "./valorant";
 import { isTauri } from "./native";
 
 interface AppStore {
   me: string;
   teams: TeamInfo[];
+  net: NetStatus | null;
   /** Display names by endpoint id, for the current space. */
   names: Record<string, string>;
   /** Team id, or "personal". */
@@ -23,6 +24,7 @@ interface AppStore {
 export const useApp = create<AppStore>((set, get) => ({
   me: "",
   teams: [],
+  net: null,
   names: {},
   space: localStorage.getItem("fs.space") || PERSONAL,
   maps: [],
@@ -35,9 +37,9 @@ export const useApp = create<AppStore>((set, get) => ({
   },
   refreshTeams: async () => {
     if (!isTauri()) return;
-    const { me, teams } = await p2p.info();
+    const { me, teams, net } = await p2p.info();
     const space = teams.some((t) => t.id === get().space) ? get().space : PERSONAL;
-    set({ me, teams, space });
+    set({ me, teams, space, net: net ?? null });
     get().refreshNames();
   },
   refreshNames: async () => {

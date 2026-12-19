@@ -25,6 +25,15 @@ export interface TeamInfo {
   online: string[];
 }
 
+export interface NetStatus {
+  started: boolean;
+  online: boolean;
+  relay: string | null;
+  error: string | null;
+  /** Last reason a teammate couldn't be reached, by id. */
+  peers: Record<string, string>;
+}
+
 export const PERSONAL = "personal";
 
 export const db = {
@@ -38,7 +47,7 @@ export const db = {
 };
 
 export const p2p = {
-  info: () => invoke<{ me: string; teams: TeamInfo[] }>("p2p_info"),
+  info: () => invoke<{ me: string; teams: TeamInfo[]; net?: NetStatus }>("p2p_info"),
   setName: (name: string) => invoke<void>("set_display_name", { name }),
   create: (name: string) => invoke<string>("team_create", { name }),
   join: (ticket: string) => invoke<string>("team_join", { ticket }),

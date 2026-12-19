@@ -53,3 +53,21 @@ jobs:
       - name: Clippy (seed)
         working-directory: crates/seed
         run: cargo clippy -- -D warnings
+
+  p2p-windows:
+    # Two peers on Windows that may only find each other through the public
+    # relay/discovery service, like friends on different home networks.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: crates/sync -> target
+      - name: Relay-only two-peer sync
+        working-directory: crates/sync
+        env:
+          FIVESTACK_RELAY_ONLY: "1"
+          RUST_LOG: info
+        run: cargo run --example pair
+        timeout-minutes: 15

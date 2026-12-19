@@ -115,6 +115,9 @@ struct Ticket {
     /// Inviter's direct addresses (LAN/public), as hints alongside relay discovery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     a: Vec<String>,
+    /// Inviter's display name, so the new member sees it before the first sync.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    m: String,
 }
 
 // ------------------------------------------------------------------ wire
@@ -185,7 +188,22 @@ pub struct Hub {
     sessions: Mutex<HashMap<String, Vec<Session>>>,
     clock: std::sync::Mutex<u64>,
     /// Known direct addresses per peer (from invites and member records).
-    hints: std::sync::Mutex<HashMap<String, Vec<std::net::SocketAddr>>>,
+    hints: std::sync::Mutex<HashMap<String, Vec<String>>>,
+    net: std::sync::Mutex<NetStatus>,
+}
+
+/// What the app shows about this PC's connection, for troubleshooting.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetStatus {
+    /// The P2P endpoint is up.
+    pub started: bool,
+    /// Connected to a relay server, so teammates on other networks can reach us.
+    pub online: bool,
+    pub relay: Option<String>,
+    pub error: Option<String>,
+    /// Last reason we couldn't reach a teammate, by their id.
+    pub peers: HashMap<String, String>,
 }
 
 fn now_ms() -> u64 {
@@ -247,6 +265,7 @@ impl Hub {
             sessions: Mutex::new(HashMap::new()),
             clock: std::sync::Mutex::new(0),
             hints: std::sync::Mutex::new(HashMap::new()),
+            net: std::sync::Mutex::new(NetStatus::default()),
         })
     }
 
@@ -278,10 +297,33 @@ impl Hub {
                 Ok(ep) => ep,
                 Err(e) => {
                     log::warn!("p2p endpoint failed: {e}");
+                    hub.net.lock().unwrap().error = Some(format!("Couldn't start networking: {e}"));
+                    hub.emit_peers().await;
                     return;
                 }
             };
             *hub.endpoint.lock().await = Some(ep.clone());
+            hub.net.lock().unwrap().started = true;
+            {
+                // Note when we're reachable through a relay (needed across the internet).
+                let hub = hub.clone();
+                let ep = ep.clone();
+                tokio::spawn(async move {
+                    if tokio::time::timeout(Duration::from_secs(30), ep.online()).await.is_err() {
+                        hub.net.lock().unwrap().error =
+                            Some("Can't reach the relay servers. A firewall or antivirus may be blocking FiveStack.".into());
+                    }
+                    ep.online().await;
+                    {
+                        let mut n = hub.net.lock().unwrap();
+                        n.online = true;
+                        n.error = None;
+                        n.relay = ep.addr().relay_urls().next().map(|u| u.to_string());
+                    }
+                    hub.publish_addrs(&ep).await;
+                    hub.emit_peers().await;
+                });
+            }
             // Share our direct addresses with teammates so LAN peers connect
             // straight away, even without the relay/discovery service.
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -312,8 +354,14 @@ impl Hub {
         }
     }
 
+    /// Our addresses as strings: direct IP:port, plus "relay:<url>" for our relay.
     fn my_addrs(ep: &Endpoint) -> Vec<String> {
-        ep.addr().ip_addrs().map(|a| a.to_string()).collect()
+        let a = ep.addr();
+        // FIVESTACK_RELAY_ONLY=1 leaves out direct IPs (used by CI to test the relay path).
+        let relay_only = std::env::var_os("FIVESTACK_RELAY_ONLY").is_some();
+        let mut v: Vec<String> = if relay_only { vec![] } else { a.ip_addrs().map(|a| a.to_string()).collect() };
+        v.extend(a.relay_urls().map(|u| format!("relay:{u}")));
+        v
     }
 
     async fn publish_addrs(&self, ep: &Endpoint) {
@@ -336,12 +384,18 @@ impl Hub {
 
     fn peer_addr(&self, id: EndpointId, extra: &Value) -> iroh::EndpointAddr {
         let mut addr = iroh::EndpointAddr::new(id);
-        let mut ips: Vec<std::net::SocketAddr> = self.hints.lock().unwrap().get(&id.to_string()).cloned().unwrap_or_default();
+        let mut all: Vec<String> = self.hints.lock().unwrap().get(&id.to_string()).cloned().unwrap_or_default();
         if let Some(list) = extra.get("addrs").and_then(|a| a.as_array()) {
-            ips.extend(list.iter().filter_map(|x| x.as_str()?.parse::<std::net::SocketAddr>().ok()));
+            all.extend(list.iter().filter_map(|x| x.as_str().map(String::from)));
         }
-        for ip in ips {
-            addr = addr.with_ip_addr(ip);
+        for a in all {
+            if let Some(url) = a.strip_prefix("relay:") {
+                if let Ok(u) = iroh::RelayUrl::from_str(url) {
+                    addr = addr.with_relay_url(u);
+                }
+            } else if let Ok(ip) = a.parse::<std::net::SocketAddr>() {
+                addr = addr.with_ip_addr(ip);
+            }
         }
         addr
     }
@@ -373,10 +427,19 @@ impl Hub {
                 let addr = hub.peer_addr(id, &member);
                 let conn = match tokio::time::timeout(Duration::from_secs(15), ep.connect(addr, ALPN)).await {
                     Ok(Ok(c)) => c,
-                    _ => return,
+                    Ok(Err(e)) => return hub.peer_problem(&peer, format!("Couldn't connect: {e}")).await,
+                    Err(_) => {
+                        return hub
+                            .peer_problem(&peer, "Not reachable right now (their app may be closed, or a firewall is blocking it).".into())
+                            .await
+                    }
                 };
+                hub.net.lock().unwrap().peers.remove(&peer);
                 if let Err(e) = hub.dial(conn, &team).await {
                     log::debug!("outgoing session ended: {e}");
+                    if e.to_string().contains("rejected") {
+                        hub.peer_problem(&peer, "They don't recognize this team's invite. Ask them for a fresh invite code.".into()).await;
+                    }
                 }
             });
         }
@@ -525,6 +588,18 @@ impl Hub {
         }
     }
 
+    async fn peer_problem(&self, peer: &str, msg: String) {
+        log::info!("peer {peer}: {msg}");
+        let changed = self.net.lock().unwrap().peers.insert(peer.to_string(), msg.clone()) != Some(msg);
+        if changed {
+            self.emit_peers().await;
+        }
+    }
+
+    pub fn net(&self) -> NetStatus {
+        self.net.lock().unwrap().clone()
+    }
+
     async fn emit_peers(&self) {
         (self.emit)("peers-changed", Value::Null);
     }
@@ -623,12 +698,25 @@ impl Hub {
 
     pub async fn invite(&self, team: &str) -> anyhow::Result<String> {
         let teams = self.teams.lock().await;
-        let t = teams.get(team).filter(|_| team != PERSONAL).ok_or_else(|| anyhow::anyhow!("unknown team"))?;
-        let a = match self.endpoint.lock().await.as_ref() {
-            Some(ep) => Self::my_addrs(ep),
+        teams.get(team).filter(|_| team != PERSONAL).ok_or_else(|| anyhow::anyhow!("unknown team"))?;
+        let ep = self.endpoint.lock().await.clone();
+        drop(teams);
+        let a = match ep {
+            Some(ep) => {
+                // Include our relay so friends on other networks can find us quickly.
+                let _ = tokio::time::timeout(Duration::from_secs(5), ep.online()).await;
+                Self::my_addrs(&ep)
+            }
             None => vec![],
         };
-        let ticket = Ticket { t: t.meta.id.clone(), n: t.meta.name.clone(), s: t.meta.secret.clone(), e: self.me.clone(), a };
+        let teams = self.teams.lock().await;
+        let t = teams.get(team).ok_or_else(|| anyhow::anyhow!("unknown team"))?;
+        let m = t
+            .records
+            .get(&("member".to_string(), self.me.clone()))
+            .and_then(|r| r.value.get("name")?.as_str().map(String::from))
+            .unwrap_or_default();
+        let ticket = Ticket { t: t.meta.id.clone(), n: t.meta.name.clone(), s: t.meta.secret.clone(), e: self.me.clone(), a, m };
         Ok(format!("FS-{}", BASE32_NOPAD.encode(&serde_json::to_vec(&ticket)?)))
     }
 
@@ -642,7 +730,7 @@ impl Hub {
         self.hints
             .lock()
             .unwrap()
-            .insert(tk.e.clone(), tk.a.iter().filter_map(|a| a.parse().ok()).collect());
+            .insert(tk.e.clone(), tk.a.clone());
         if !self.teams.lock().await.contains_key(&id) {
             let meta = TeamMeta { id: id.clone(), name: tk.n.clone(), secret: tk.s.clone() };
             let t = Team { path: self.team_path(&id), meta, records: HashMap::new() };
@@ -657,7 +745,10 @@ impl Hub {
                 t.merge(Record {
                     collection: "member".into(),
                     id: tk.e.clone(),
-                    value: serde_json::json!({ "name": "teammate" }),
+                    value: serde_json::json!({
+                        "name": if tk.m.is_empty() { "Teammate who invited you" } else { tk.m.as_str() },
+                        "addrs": tk.a,
+                    }),
                     ts: 0,
                     author: String::new(),
                 });

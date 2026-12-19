@@ -468,11 +468,12 @@ type HubState<'a> = tauri::State<'a, std::sync::Arc<sync::Hub>>;
 struct P2pInfo {
     me: String,
     teams: Vec<sync::TeamInfo>,
+    net: sync::NetStatus,
 }
 
 #[tauri::command]
 async fn p2p_info(hub: HubState<'_>) -> CmdResult<P2pInfo> {
-    Ok(P2pInfo { me: hub.me().to_string(), teams: hub.teams().await })
+    Ok(P2pInfo { me: hub.me().to_string(), teams: hub.teams().await, net: hub.net() })
 }
 
 #[tauri::command]

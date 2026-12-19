@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Copy, Crown, Wifi, WifiOff } from "lucide-react";
 import { Topbar } from "../components/ui";
 import { db, p2p, type TeamInfo } from "../lib/db";
-import { native } from "../lib/native";
+import { native, onEvent } from "../lib/native";
 import { useApp } from "../lib/store";
 
 interface Member {
@@ -13,7 +13,7 @@ interface Member {
 }
 
 export default function Team() {
-  const { teams, refreshTeams, setSpace, showToast } = useApp();
+  const { teams, refreshTeams, setSpace, showToast, net } = useApp();
   const [name, setName] = useState("");
   const [savedName, setSavedName] = useState("");
   const [teamName, setTeamName] = useState("");
@@ -110,6 +110,20 @@ export default function Team() {
           </div>
           {needsName && <span className="small muted">Set your name first.</span>}
 
+          {net && (
+            <div className="row small" style={{ gap: 6 }}>
+              <span className={"pill" + (net.online ? " ok" : "")}>
+                {net.error ? "Connection problem" : net.online ? "Online" : "Connecting..."}
+              </span>
+              <span className="muted">
+                {net.error ??
+                  (net.online
+                    ? "Teammates on any network can reach this PC."
+                    : "Starting up the connection. This takes a few seconds after the app opens.")}
+              </span>
+            </div>
+          )}
+
           {teams
             .filter((t) => !t.personal)
             .map((t) => (
@@ -132,13 +146,18 @@ export default function Team() {
 }
 
 function TeamCard({ team }: { team: TeamInfo }) {
-  const { me, space, setSpace, refreshTeams, showToast } = useApp();
+  const { me, space, setSpace, refreshTeams, showToast, net } = useApp();
   const [members, setMembers] = useState<Member[]>([]);
 
   useEffect(() => {
-    db.list<{ name: string; owner?: boolean }>(team.id, "member").then((rows) =>
-      setMembers(rows.map((r) => ({ id: r.id, ...r.value })).sort((a, b) => a.name.localeCompare(b.name))),
-    );
+    const load = () =>
+      db.list<{ name: string; owner?: boolean }>(team.id, "member").then((rows) =>
+        setMembers(rows.map((r) => ({ id: r.id, ...r.value })).sort((a, b) => a.name.localeCompare(b.name))),
+      );
+    load();
+    return onEvent<{ team: string; collection: string }>("db-changed", (c) => {
+      if (c.team === team.id && c.collection === "member") load();
+    });
   }, [team.id, team.online.length]);
 
   return (
@@ -177,12 +196,16 @@ function TeamCard({ team }: { team: TeamInfo }) {
               <span className="grow">
                 {m.name}
                 {m.id === me && <span className="muted small"> (you)</span>}
+                {!online && net?.peers[m.id] && <span className="muted small"> · {net.peers[m.id]}</span>}
               </span>
               {m.owner && <Crown size={14} color="#f5b942" />}
             </div>
           );
         })}
       </div>
+      {members.length <= 1 && (
+        <span className="small muted">Nobody else yet. Copy the invite code and send it to your stack.</span>
+      )}
       <div>
         <button
           className="btn small danger"
