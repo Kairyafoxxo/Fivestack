@@ -1,0 +1,42 @@
+name: Smoke test release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to test
+        default: v0.1.0
+jobs:
+  smoke:
+    runs-on: windows-latest
+    steps:
+      - name: Download installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p "*_x64-setup.exe" -D dl
+      - name: Inspect installer
+        shell: pwsh
+        run: |
+          Get-ChildItem dl | Format-List Name,Length
+          Get-AuthenticodeSignature dl\*.exe | Format-List Status,StatusMessage
+          Get-Item dl\*.exe -Stream * | Format-Table Stream,Length
+      - name: Silent install
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem dl\*_x64-setup.exe).FullName
+          $p = Start-Process $exe -ArgumentList '/S' -PassThru -Wait
+          "installer exit code: $($p.ExitCode)"
+          Get-ChildItem "$env:LOCALAPPDATA\FiveStack" -Recurse -Depth 1 | Select-Object FullName,Length
+      - name: Launch app
+        shell: pwsh
+        run: |
+          $app = Get-ChildItem "$env:LOCALAPPDATA\FiveStack" -Filter *.exe -Recurse | Where-Object { $_.Name -notmatch 'uninstall|ffmpeg' } | Select-Object -First 1
+          "launching $($app.FullName)"
+          $p = Start-Process $app.FullName -PassThru -RedirectStandardError err.txt -RedirectStandardOutput out.txt
+          Start-Sleep 20
+          Get-Process | Where-Object { $_.Name -match 'fivestack|msedgewebview2|ffmpeg' } | Format-Table Name,Id,WS
+          "exited: $($p.HasExited) code: $(if ($p.HasExited) { $p.ExitCode })"
+          Get-Content out.txt, err.txt -ErrorAction SilentlyContinue
+          Get-ChildItem "$env:APPDATA","$env:LOCALAPPDATA" -Recurse -Filter *.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'fivestack' } | ForEach-Object { "== $($_.FullName)"; Get-Content $_ -Tail 50 }
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2; StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction SilentlyContinue | Format-List TimeCreated,ProviderName,Message
+          if ($p.HasExited) { exit 1 }
