@@ -13,8 +13,8 @@ interface Props {
   showCallouts?: boolean;
   /** Rotate the map 180° (e.g. defender view). */
   flipped?: boolean;
-  /** Content in board space. A function gets the zoom factor k (1 = fit, 2 = 2x)
-   *  so markers can keep the same size on screen at any zoom. */
+  /** Content in board space. A function gets k = screen pixels per board unit,
+   *  so markers can keep the same size on screen at any zoom (size_px / k). */
   children?: ReactNode | ((k: number) => ReactNode);
   /** Filled with zoom controls for buttons outside the map. */
   api?: React.MutableRefObject<MapApi | null>;
@@ -83,7 +83,17 @@ export default function MapCanvas(p: Props) {
     setView({ x: c.x - (c.x - view.x) * k, y: c.y - (c.y - view.y) * k, s });
   };
 
-  const k = 1000 / view.s;
+  // Screen pixels per board unit, from the element size and zoom.
+  const [px, setPx] = useState(600);
+  useEffect(() => {
+    const el = svg.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setPx(Math.min(el.clientWidth, el.clientHeight) || 600));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const k = px / view.s;
+  const zoomK = 1000 / view.s;
   if (p.api) {
     const zoomAround = (f: number) => {
       const s = Math.min(1400, Math.max(MIN_S, view.s * f));
@@ -153,11 +163,11 @@ export default function MapCanvas(p: Props) {
               x={c.x}
               y={c.y}
               textAnchor="middle"
-              fontSize={11 / Math.sqrt(k)}
+              fontSize={Math.min(11 / Math.sqrt(zoomK), 11 / k)}
               fill="#fff"
               opacity={0.55}
               transform={p.flipped ? `rotate(180 ${c.x} ${c.y})` : undefined}
-              style={{ pointerEvents: "none", paintOrder: "stroke", stroke: "#000", strokeWidth: 3 / Math.sqrt(k) }}
+              style={{ pointerEvents: "none", paintOrder: "stroke", stroke: "#000", strokeWidth: Math.min(3 / Math.sqrt(zoomK), 3 / k) }}
             >
               {c.name}
             </text>

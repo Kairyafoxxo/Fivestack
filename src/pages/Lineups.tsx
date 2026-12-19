@@ -1,9 +1,10 @@
 import { ask, askText } from "../components/dialogs";
-import { useMemo, useRef, useState } from "react";
-import { BookOpen, ImagePlus, Link2, Plus, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { BookOpen, ImagePlus, Link2, Maximize, Plus, Trash2, ZoomIn, ZoomOut } from "lucide-react";
 import CommonLibrary from "../components/CommonLibrary";
 import FolderTree, { type FolderRow, type FolderSel } from "../components/FolderTree";
-import MapCanvas from "../components/MapCanvas";
+import MapCanvas, { type MapApi } from "../components/MapCanvas";
+import LineupPins, { nearestCallout } from "../components/LineupPins";
 import { Modal, Tabs, Topbar } from "../components/ui";
 import { db, newId, putImage, useCollection } from "../lib/db";
 import { displayName, useApp } from "../lib/store";
@@ -248,10 +249,16 @@ function LineupViewer({ l, onClose, onEdit, onDeleted }: { l: Lineup; onClose: (
           <div style={{ whiteSpace: "pre-wrap", userSelect: "text" }}>{l.description}</div>
           {map && l.to_x != null && (
             <div style={{ height: 320, display: "flex", borderRadius: 8, overflow: "hidden", background: "#0b0d11" }}>
-              <MapCanvas image={map.minimap}>
-                {l.from_x != null && <line x1={l.from_x} y1={l.from_y!} x2={l.to_x} y2={l.to_y!} stroke="#f5b942" strokeWidth={3} strokeDasharray="8 6" />}
-                {l.from_x != null && <circle cx={l.from_x} cy={l.from_y!} r={9} fill="#f5b942" />}
-                <circle cx={l.to_x} cy={l.to_y!} r={11} fill="#ff4655" />
+              <MapCanvas image={map.minimap} callouts={map.callouts} showCallouts>
+                {(k) => (
+                  <LineupPins
+                    from={l.from_x != null ? { x: l.from_x, y: l.from_y! } : null}
+                    to={{ x: l.to_x!, y: l.to_y! }}
+                    k={k}
+                    agentIcon={agent?.icon}
+                    abilityIcon={ab?.icon}
+                  />
+                )}
               </MapCanvas>
             </div>
           )}
@@ -289,7 +296,10 @@ function LineupEditor({
 }) {
   const { maps, agents, space, showToast } = useApp();
   const [l, setL] = useState<Partial<Lineup>>(initial);
-  const [placing, setPlacing] = useState<"from" | "to">(initial.to_x != null ? "from" : "to");
+  const [placing, setPlacing] = useState<"from" | "to">(initial.from_x != null && initial.to_x == null ? "to" : "from");
+  const [showCallouts, setShowCallouts] = useState(true);
+  const mapApi = useRef<MapApi | null>(null);
+  const dragging = useRef<"from" | "to" | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const map = maps.find((m) => m.name === l.map);
   const agent = agents.find((a) => a.uuid === l.agent);
@@ -312,6 +322,11 @@ function LineupEditor({
   };
 
   const save = async () => {
+    const ab0 = agent?.abilities.find((x) => x.slot === l.ability);
+    const auto = ab0 && l.to_x != null && l.from_x != null
+      ? `${ab0.name} ${label(nearestCallout(map?.callouts, { x: l.to_x, y: l.to_y! }))} from ${label(nearestCallout(map?.callouts, { x: l.from_x, y: l.from_y! }))}`
+      : "";
+    if (!l.title?.trim() && auto) l.title = auto;
     if (!l.title?.trim()) return showToast("Give the lineup a name");
     setBusy("Saving");
     const body = {
@@ -338,19 +353,141 @@ function LineupEditor({
     setBusy(null);
   };
 
+  const ab = agent?.abilities.find((x) => x.slot === l.ability);
+  const from = l.from_x != null ? { x: l.from_x, y: l.from_y! } : null;
+  const to = l.to_x != null ? { x: l.to_x, y: l.to_y! } : null;
+  const label = (c: { name: string; region: string } | null) =>
+    !c ? null : c.name.toLowerCase().includes(c.region.toLowerCase()) ? c.name : `${c.region} ${c.name}`;
+  const standAt = label(nearestCallout(map?.callouts, from));
+  const landAt = label(nearestCallout(map?.callouts, to));
+
+  const setSpot = (which: "from" | "to", p: { x: number; y: number }) => {
+    const q = { x: Math.round(Math.min(1000, Math.max(0, p.x)) * 10) / 10, y: Math.round(Math.min(1000, Math.max(0, p.y)) * 10) / 10 };
+    setL((cur) => {
+      const next = which === "from" ? { ...cur, from_x: q.x, from_y: q.y } : { ...cur, to_x: q.x, to_y: q.y };
+      // Fill the site from where it lands, if not set yet.
+      if (which === "to" && !cur.site) {
+        const c = nearestCallout(map?.callouts, q);
+        if (c && SITES.includes(c.region)) next.site = c.region;
+      }
+      return next;
+    });
+  };
+
+  // Arrow keys nudge the active spot (Shift = bigger steps).
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest("input, textarea, select")) return;
+      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (!d) return;
+      const cur = placing === "from" ? from : to;
+      if (!cur) return;
+      e.preventDefault();
+      const step = (e.shiftKey ? 10 : 1) / (mapApi.current?.k ?? 1); // 1 screen pixel (Shift: 10)
+      setSpot(placing, { x: cur.x + d[0] * step, y: cur.y + d[1] * step });
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  });
+
+  const hitSpot = (p: { x: number; y: number }, k: number): "from" | "to" | null => {
+    const r = 16 / k;
+    // The pin icon floats ~29px above the dot; grabbing either works.
+    const near = (s: { x: number; y: number } | null) =>
+      !!s && (Math.hypot(s.x - p.x, s.y - p.y) < r || Math.hypot(s.x - p.x, s.y - 29 / k - p.y) < r);
+    if (near(to)) return "to";
+    if (near(from)) return "from";
+    return null;
+  };
+
   return (
     <Modal title={l.id ? "Edit lineup" : "Add lineup"} onClose={onClose}>
       <div
-        style={{ display: "grid", gridTemplateColumns: "1fr 420px", gap: 16 }}
+        style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 360px", gap: 16 }}
         onPaste={(e) => {
           const imgs = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
           if (imgs.length) (e.preventDefault(), addImages(imgs));
         }}
       >
+        <div className="col" style={{ gap: 8 }}>
+          <div className="row" style={{ gap: 8 }}>
+            <button className={"spot-btn" + (placing === "from" ? " active" : "")} onClick={() => setPlacing("from")}>
+              <span className="dot" style={{ background: "#f5b942" }} />
+              <span className="col" style={{ gap: 0, alignItems: "flex-start" }}>
+                <strong>1. Where you stand</strong>
+                <span className="small muted">{standAt ?? "Click the map"}</span>
+              </span>
+            </button>
+            <button className={"spot-btn" + (placing === "to" ? " active" : "")} onClick={() => setPlacing("to")}>
+              <span className="dot" style={{ background: "#ff4655" }} />
+              <span className="col" style={{ gap: 0, alignItems: "flex-start" }}>
+                <strong>2. Where it lands</strong>
+                <span className="small muted">{landAt ?? "Click the map"}</span>
+              </span>
+            </button>
+            <div className="grow" />
+            <button className="icon-btn" title="Zoom in" onClick={() => mapApi.current?.zoom(1 / 1.5)}>
+              <ZoomIn size={17} />
+            </button>
+            <button className="icon-btn" title="Zoom out" onClick={() => mapApi.current?.zoom(1.5)}>
+              <ZoomOut size={17} />
+            </button>
+            <button className="icon-btn" title="Show whole map" onClick={() => mapApi.current?.fit()}>
+              <Maximize size={17} />
+            </button>
+          </div>
+          <div className="lineup-map">
+            <MapCanvas
+              api={mapApi}
+              image={map?.minimap}
+              callouts={map?.callouts}
+              showCallouts={showCallouts}
+              cursor={dragging.current ? "grabbing" : "crosshair"}
+              onDown={(p) => {
+                const k = mapApi.current?.k ?? 1;
+                const hit = hitSpot(p, k);
+                if (hit) {
+                  dragging.current = hit;
+                  setPlacing(hit);
+                  return;
+                }
+                setSpot(placing, p);
+                dragging.current = placing;
+                // After placing where you stand, go straight to where it lands.
+                if (placing === "from" && l.to_x == null) setTimeout(() => setPlacing("to"), 0);
+              }}
+              onMove={(p) => dragging.current && setSpot(dragging.current, p)}
+              onUp={() => (dragging.current = null)}
+            >
+              {(k) => <LineupPins from={from} to={to} k={k} agentIcon={agent?.icon} abilityIcon={ab?.icon} active={placing} />}
+            </MapCanvas>
+            {from && to && (
+              <div className="lineup-map-actions">
+                <button className="btn small" onClick={() => mapApi.current?.focus(from, 6)}>Zoom to stand spot</button>
+                <button className="btn small" onClick={() => mapApi.current?.focus(to, 6)}>Zoom to landing spot</button>
+              </div>
+            )}
+          </div>
+          <div className="row small muted">
+            <span className="grow">
+              Click to place, drag a pin to adjust, arrow keys to nudge. Scroll to zoom (up to 14x), right-drag to pan.
+            </span>
+            <label className="row" style={{ gap: 6 }}>
+              <input type="checkbox" checked={showCallouts} onChange={(e) => setShowCallouts(e.target.checked)} /> Callouts
+            </label>
+          </div>
+        </div>
+
         <div className="col">
           <label className="field">
             Name
-            <input className="input" autoFocus placeholder="e.g. Sova recon from A main to site" value={l.title ?? ""} onChange={(e) => set({ title: e.target.value })} />
+            <input
+              className="input"
+              autoFocus
+              placeholder={standAt && landAt && ab ? `${ab.name} ${landAt} from ${standAt}` : "e.g. Recon A site from A main"}
+              value={l.title ?? ""}
+              onChange={(e) => set({ title: e.target.value })}
+            />
           </label>
           <div className="row">
             <label className="field grow">
@@ -372,18 +509,25 @@ function LineupEditor({
               </select>
             </label>
           </div>
+          <div className="field">
+            Ability
+            <div className="ability-row">
+              {agent?.abilities.map((a) => (
+                <button
+                  key={a.slot}
+                  title={a.name}
+                  className={l.ability === a.slot ? "armed" : ""}
+                  onClick={() => set({ ability: a.slot })}
+                >
+                  <img src={a.icon} draggable={false} />
+                  <span>{SLOT_KEYS[a.slot] ?? ""}</span>
+                </button>
+              ))}
+            </div>
+            <span className="small muted">{ab?.name}</span>
+          </div>
           <div className="row">
             <label className="field grow">
-              Ability
-              <select className="input" value={l.ability} onChange={(e) => set({ ability: e.target.value })}>
-                {agent?.abilities.map((a) => (
-                  <option key={a.slot} value={a.slot}>
-                    {SLOT_KEYS[a.slot] ?? ""} {a.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
               Side
               <select className="input" value={l.side} onChange={(e) => set({ side: e.target.value as Lineup["side"] })}>
                 <option value="atk">Attack</option>
@@ -391,7 +535,7 @@ function LineupEditor({
                 <option value="any">Both</option>
               </select>
             </label>
-            <label className="field">
+            <label className="field grow">
               Site
               <select className="input" value={l.site ?? ""} onChange={(e) => set({ site: e.target.value || null })}>
                 <option value="">None</option>
@@ -400,23 +544,23 @@ function LineupEditor({
                 ))}
               </select>
             </label>
+            <label className="field grow">
+              Folder
+              <select className="input" value={l.folder_id ?? ""} onChange={(e) => set({ folder_id: e.target.value || null })}>
+                <option value="">Unfiled</option>
+                {folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
-          <label className="field">
-            Folder
-            <select className="input" value={l.folder_id ?? ""} onChange={(e) => set({ folder_id: e.target.value || null })}>
-              <option value="">Unfiled</option>
-              {folders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
-          </label>
           <label className="field">
             How to throw it
             <textarea
               className="input"
-              rows={5}
+              rows={4}
               placeholder="Stand in the corner by the box, aim at the top of the antenna, 2 bounces, full charge..."
               value={l.description ?? ""}
               onChange={(e) => set({ description: e.target.value })}
@@ -446,14 +590,12 @@ function LineupEditor({
             </button>
             {busy && <span className="muted small">{busy}...</span>}
           </div>
-          <span className="small muted">Tip: paste screenshots straight in with Ctrl+V. For a video, upload the clip to YouTube as unlisted and add the link.</span>
+          <span className="small muted">Tip: paste a screenshot of your crosshair placement with Ctrl+V.</span>
           {!!l.media?.length && (
             <div className="col small">
               {l.media.map((m, i) => (
                 <div className="row" key={i}>
-                  <span className="grow muted">
-                    {m.kind === "image" ? "Screenshot" : m.src}
-                  </span>
+                  <span className="grow muted">{m.kind === "image" ? "Screenshot" : m.src}</span>
                   <button className="icon-btn" onClick={() => set({ media: l.media!.filter((_, j) => j !== i) })}>
                     <Trash2 size={14} />
                   </button>
@@ -461,39 +603,7 @@ function LineupEditor({
               ))}
             </div>
           )}
-        </div>
-        <div className="col">
-          <div className="row">
-            <span className="small muted grow">Click the map to place where you stand and where it lands.</span>
-          </div>
-          <Tabs
-            value={placing}
-            onChange={setPlacing}
-            options={[
-              { id: "from", label: "Stand here" },
-              { id: "to", label: "Lands here" },
-            ]}
-          />
-          <div style={{ height: 420, display: "flex", borderRadius: 8, overflow: "hidden", background: "#0b0d11" }}>
-            <MapCanvas
-              image={map?.minimap}
-              callouts={map?.callouts}
-              showCallouts
-              cursor="crosshair"
-              onDown={(p) => {
-                if (placing === "from") {
-                  set({ from_x: p.x, from_y: p.y });
-                  if (l.to_x == null) setPlacing("to");
-                } else set({ to_x: p.x, to_y: p.y });
-              }}
-            >
-              {l.from_x != null && l.to_x != null && (
-                <line x1={l.from_x} y1={l.from_y!} x2={l.to_x} y2={l.to_y!} stroke="#f5b942" strokeWidth={3} strokeDasharray="8 6" />
-              )}
-              {l.from_x != null && <circle cx={l.from_x} cy={l.from_y!} r={9} fill="#f5b942" />}
-              {l.to_x != null && <circle cx={l.to_x} cy={l.to_y!} r={11} fill="#ff4655" />}
-            </MapCanvas>
-          </div>
+          <div className="grow" />
           <div className="row" style={{ justifyContent: "flex-end" }}>
             <button className="btn" onClick={onClose}>
               Cancel
@@ -507,4 +617,3 @@ function LineupEditor({
     </Modal>
   );
 }
-

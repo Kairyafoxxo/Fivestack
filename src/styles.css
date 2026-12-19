@@ -139,3 +139,9 @@ label.field { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
 body.dragging, body.dragging * { cursor: grabbing !important; }
 .agent-grid img, .ability-row button { touch-action: none; -webkit-user-drag: none; }
 .ability-row button.armed { outline: 2px solid var(--accent); }
+.spot-btn { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; text-align: left; min-width: 190px; }
+.spot-btn.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.spot-btn .dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+.lineup-map { position: relative; height: min(68vh, 680px); display: flex; border-radius: 10px; overflow: hidden; background: #0b0d11; border: 1px solid var(--line); }
+.lineup-map-actions { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 6px; }
+.modal:has(.lineup-map) { width: min(1360px, 96vw); }
