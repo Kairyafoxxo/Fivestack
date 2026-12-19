@@ -1,8 +1,7 @@
-import { ask } from "../components/dialogs";
 import { useCallback, useEffect, useState } from "react";
-import { Circle, FolderOpen, Share2, Square, Trash2 } from "lucide-react";
-import { Modal, Tabs, Topbar } from "../components/ui";
-import VideoReview from "../components/VideoReview";
+import { Circle, Share2, Square } from "lucide-react";
+import { Tabs, Topbar } from "../components/ui";
+import MediaViewer from "../components/MediaViewer";
 import ShareVideo from "../components/ShareVideo";
 import SharedVideos from "../components/SharedVideos";
 import { fileUrl, formatBytes, native, onEvent, type MediaFile, type RecorderStatus } from "../lib/native";
@@ -81,29 +80,19 @@ function LocalVods() {
 function LocalVodModal({ file, onClose, onChanged }: { file: MediaFile; onClose: () => void; onChanged: () => void }) {
   const [sharing, setSharing] = useState(false);
   return (
-    <Modal title={file.name} onClose={onClose}>
-      <VideoReview src={fileUrl(file.path)} target={{ kind: "local", key: file.path }} />
-      <div className="row">
-        <button className="btn small" onClick={() => native.showInFolder(file.path)}>
-          <FolderOpen size={14} /> Show in folder
-        </button>
-        <button
-          className="btn small danger"
-          onClick={async () => {
-            if (!(await ask("Delete this VOD?", { message: "It goes to the Recycle Bin.", ok: "Delete" }))) return;
-            await native.deleteMedia(file.path);
-            onChanged();
-          }}
-        >
-          <Trash2 size={14} /> Delete
-        </button>
-        <div className="grow" />
-        <button className="btn small primary" onClick={() => setSharing(true)}>
-          <Share2 size={14} /> Start a team review
-        </button>
-      </div>
+    <>
+      <MediaViewer
+        file={file}
+        kind="vod"
+        onClose={onClose}
+        onChanged={onChanged}
+        shareButton={
+          <button className="btn small primary" onClick={() => setSharing(true)}>
+            <Share2 size={14} /> Start a team review
+          </button>
+        }
+      />
       {sharing && <ShareVideo kind="vod" localPath={file.path} defaultTitle={file.name} onClose={() => setSharing(false)} onDone={() => setSharing(false)} />}
-    </Modal>
+    </>
   );
 }
-

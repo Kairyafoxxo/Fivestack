@@ -19,6 +19,8 @@ export interface Settings {
   recordSystemAudio: boolean;
   recordMic: boolean;
   outputDevice: string | null;
+  markHotkey: string;
+  vodLimitGb: number;
   micDevice: string | null;
   clipSound: boolean;
   runInBackground: boolean;
@@ -63,8 +65,10 @@ export const native = {
   listMedia: (kind: "clips" | "vods") => invoke<MediaFile[]>("list_media", { kind }),
   renameMedia: (path: string, name: string) => invoke<string>("rename_media", { path, name }),
   deleteMedia: (path: string) => invoke<void>("delete_media", { path }),
-  trimMedia: (path: string, start: number, end: number) =>
-    invoke<string>("trim_media", { path, start, end }),
+  trimMedia: (path: string, start: number, end: number, exact?: boolean) =>
+    invoke<string>("trim_media", { path, start, end, exact }),
+  exportSmall: (path: string, targetMb?: number) => invoke<string>("export_small", { path, targetMb }),
+  mediaMarkers: (path: string) => invoke<number[]>("media_markers", { path }),
   dataDirInfo: () => invoke<{ path: string; sizeBytes: number }>("data_dir_info"),
   moveDataDir: (dir: string) => invoke<void>("move_data_dir", { dir }),
   showInFolder: (path: string) => invoke<void>("show_in_folder", { path }),

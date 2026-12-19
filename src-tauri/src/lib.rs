@@ -84,6 +84,31 @@ fn start_buffer_inner(app: &AppHandle) -> anyhow::Result<()> {
     r
 }
 
+/// Thumbnail, storage limit, and tell the UI.
+fn after_vod_saved(app: &AppHandle, s: &Settings, out: &std::path::Path) {
+    let _ = ffmpeg::thumbnail(s, out, &library::thumb_path(out));
+    if s.vod_limit_gb > 0 {
+        let removed = library::prune_vods(&s.vods_dir, s.vod_limit_gb as u64 * 1024 * 1024 * 1024);
+        if !removed.is_empty() {
+            log::info!("storage limit: removed {} old VODs", removed.len());
+        }
+    }
+    let _ = app.emit("vod-saved", out.to_string_lossy().to_string());
+    emit_status(app);
+}
+
+fn mark_inner(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let t = st.recorder.lock().unwrap().mark();
+    let sound = st.settings.lock().unwrap().clip_sound;
+    if sound {
+        beep(t.is_some());
+    }
+    if let Some(t) = t {
+        let _ = app.emit("vod-marked", t);
+    }
+}
+
 fn stop_buffer_inner(app: &AppHandle) {
     let st = app.state::<AppState>();
     let s = st.settings.lock().unwrap().clone();
@@ -93,8 +118,7 @@ fn stop_buffer_inner(app: &AppHandle) {
         r.stop(&s)
     };
     if let Some(v) = vod {
-        let _ = ffmpeg::thumbnail(&s, &v, &library::thumb_path(&v));
-        let _ = app.emit("vod-saved", v.to_string_lossy().to_string());
+        after_vod_saved(app, &s, &v);
     }
     emit_status(app);
 }
@@ -117,6 +141,8 @@ fn save_clip_inner(app: &AppHandle) {
             let _ = app.emit("clip-error", why);
             return;
         }
+        // A clip during a VOD is a highlight: mark it on the VOD timeline too.
+        let _ = rec.mark();
         rec.clip_segments(s.replay_seconds)
     };
     if s.clip_sound {
@@ -138,10 +164,12 @@ fn toggle_vod_inner(app: &AppHandle) -> anyhow::Result<bool> {
     let s = st.settings.lock().unwrap().clone();
     let recording = st.recorder.lock().unwrap().status.vod_recording;
     if recording {
-        let out = st.recorder.lock().unwrap().stop_vod(&s)?;
-        let _ = ffmpeg::thumbnail(&s, &out, &library::thumb_path(&out));
-        let _ = app.emit("vod-saved", out.to_string_lossy().to_string());
+        let job = st.recorder.lock().unwrap().finish_vod(&s);
         emit_status(app);
+        let (segs, out, marks) = job?;
+        let _ = app.emit("vod-saving", out.to_string_lossy().to_string());
+        recorder::build_vod(&s, &segs, &out, &marks)?;
+        after_vod_saved(app, &s, &out);
         Ok(false)
     } else {
         if !st.recorder.lock().unwrap().is_running() {
@@ -161,7 +189,21 @@ fn register_hotkeys(app: &AppHandle) -> Result<(), String> {
     let s = app.state::<AppState>().settings.lock().unwrap().clone();
     let clip = s.clip_hotkey.clone();
     let vod = s.vod_hotkey.clone();
+    let mark = s.mark_hotkey.clone();
     let mut failed = Vec::new();
+    if !mark.is_empty() && (mark.eq_ignore_ascii_case(&clip) || mark.eq_ignore_ascii_case(&vod)) {
+        return Err("The mark-moment hotkey has to be different from the clip and VOD keys.".into());
+    }
+    if !mark.is_empty() {
+        if let Err(e) = gs.on_shortcut(mark.as_str(), |app, _sc, ev| {
+            if ev.state() == ShortcutState::Pressed {
+                mark_inner(app);
+            }
+        }) {
+            log::warn!("could not register mark hotkey {mark}: {e}");
+            failed.push(format!("mark hotkey {mark}"));
+        }
+    }
     if clip.eq_ignore_ascii_case(&vod) {
         return Err("The clip and VOD hotkeys can't be the same key.".into());
     }
@@ -366,13 +408,14 @@ fn save_settings(app: AppHandle, state: tauri::State<AppState>, new: Settings) -
     new.fps = new.fps.clamp(24, 144);
     new.bitrate_mbps = new.bitrate_mbps.clamp(2, 100);
     *state.settings.lock().unwrap() = new.clone();
-    if new.clip_hotkey != old.clip_hotkey || new.vod_hotkey != old.vod_hotkey {
+    if new.clip_hotkey != old.clip_hotkey || new.vod_hotkey != old.vod_hotkey || new.mark_hotkey != old.mark_hotkey {
         if let Err(msg) = register_hotkeys(&app) {
             // Put the old keys back so the hotkeys keep working.
             {
                 let mut cur = state.settings.lock().unwrap();
                 cur.clip_hotkey = old.clip_hotkey.clone();
                 cur.vod_hotkey = old.vod_hotkey.clone();
+                cur.mark_hotkey = old.mark_hotkey.clone();
             }
             let _ = register_hotkeys(&app);
             return Err(msg);
@@ -490,17 +533,56 @@ fn delete_media(app: AppHandle, path: String) -> CmdResult<()> {
 }
 
 #[tauri::command]
-async fn trim_media(app: AppHandle, path: String, start: f64, end: f64) -> CmdResult<String> {
+async fn trim_media(app: AppHandle, path: String, start: f64, end: f64, exact: Option<bool>) -> CmdResult<String> {
     let s = app.state::<AppState>().settings.lock().unwrap().clone();
     let p = library::ensure_inside(&PathBuf::from(path), &[&s.clips_dir, &s.vods_dir]).map_err(err)?;
     if end <= start {
-        return Err("end must be after start".into());
+        return Err("The end has to be after the start.".into());
     }
     let stem = p.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-    let out = s.clips_dir.join(format!("{stem} (trim {:.0}-{:.0}).mp4", start, end));
-    ffmpeg::trim(&s, &p, start, end, &out).map_err(err)?;
+    let out = s.clips_dir.join(format!("{stem} (cut {}-{}).mp4", mmss(start), mmss(end)));
+    // Exact cuts re-encode just the selection; fine for clips and short VOD
+    // excerpts. Long selections use the instant keyframe cut.
+    let exact = exact.unwrap_or(end - start <= 180.0);
+    let (s2, p2, out2) = (s.clone(), p.clone(), out.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        if exact {
+            ffmpeg::trim_exact(&s2, &p2, start, end, &out2)
+        } else {
+            ffmpeg::trim(&s2, &p2, start, end, &out2)
+        }
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
     let _ = ffmpeg::thumbnail(&s, &out, &library::thumb_path(&out));
     Ok(out.to_string_lossy().into_owned())
+}
+
+fn mmss(t: f64) -> String {
+    let t = t.max(0.0) as u64;
+    format!("{}m{:02}s", t / 60, t % 60)
+}
+
+/// Make a copy small enough for Discord (default 10 MB).
+#[tauri::command]
+async fn export_small(app: AppHandle, path: String, target_mb: Option<f64>) -> CmdResult<String> {
+    let s = app.state::<AppState>().settings.lock().unwrap().clone();
+    let p = library::ensure_inside(&PathBuf::from(path), &[&s.clips_dir, &s.vods_dir]).map_err(err)?;
+    let mb = target_mb.unwrap_or(10.0).clamp(5.0, 500.0);
+    let stem = p.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+    let out = s.clips_dir.join(format!("{stem} (Discord {mb:.0}MB).mp4"));
+    let (s2, p2, out2) = (s.clone(), p.clone(), out.clone());
+    tauri::async_runtime::spawn_blocking(move || ffmpeg::export_small(&s2, &p2, mb, &out2)).await.map_err(err)?.map_err(err)?;
+    let _ = ffmpeg::thumbnail(&s, &out, &library::thumb_path(&out));
+    Ok(out.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn media_markers(app: AppHandle, path: String) -> CmdResult<Vec<f64>> {
+    let s = app.state::<AppState>().settings.lock().unwrap().clone();
+    let p = library::ensure_inside(&PathBuf::from(path), &[&s.clips_dir, &s.vods_dir]).map_err(err)?;
+    Ok(library::read_markers(&p))
 }
 
 // ---------------------------------------------------------------- p2p team sync
@@ -755,6 +837,8 @@ pub fn run() {
             rename_media,
             delete_media,
             trim_media,
+            export_small,
+            media_markers,
             show_in_folder,
             p2p_info,
             set_display_name,

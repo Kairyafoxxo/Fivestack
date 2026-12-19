@@ -159,6 +159,12 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
               Clip length: {s.replaySeconds} seconds
               <input type="range" min={10} max={120} step={5} value={s.replaySeconds} onChange={(e) => setS({ ...s, replaySeconds: Number(e.target.value) })} onPointerUp={() => save({})} />
             </label>
+            <div className="switch">
+              <span title="Press it in game after a big round. Marks show as blue lines on the VOD timeline. Saving a clip marks it too.">
+                Mark a moment in the VOD
+              </span>
+              <HotkeyInput value={s.markHotkey} onChange={(v) => save({ markHotkey: v })} />
+            </div>
             <Toggle label="Start buffer when Valorant opens" value={s.autoReplay} onChange={(v) => save({ autoReplay: v })} />
             <Toggle label="Record full matches (VOD)" hint="Saves the whole session when you close Valorant" value={s.autoVod} onChange={(v) => save({ autoVod: v })} />
             <Toggle label="Beep when a clip is saved" hint="No overlay is ever shown in game" value={s.clipSound} onChange={(v) => save({ clipSound: v })} />
@@ -261,6 +267,24 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
               onFocus={loadDevices}
               onChange={(v) => save({ micDevice: v })}
             />
+          </div>
+
+          <div className="card col">
+            <strong>VOD storage</strong>
+            <label className="field">
+              Keep VODs under
+              <select className="input" value={s.vodLimitGb} onChange={(e) => save({ vodLimitGb: Number(e.target.value) })}>
+                <option value={0}>No limit</option>
+                {[25, 50, 100, 200, 500].map((g) => (
+                  <option key={g} value={g}>
+                    {g} GB
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="small muted">
+              When a new VOD would go over the limit, the oldest VODs are permanently deleted (not sent to the Recycle Bin). VODs you've renamed are never deleted.
+            </span>
           </div>
 
           <div className="card col">

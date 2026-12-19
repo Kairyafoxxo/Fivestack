@@ -1,10 +1,10 @@
-import { ask, askText } from "../components/dialogs";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Circle, FolderOpen, Pencil, Scissors, Share2, Square, Trash2, Zap } from "lucide-react";
-import { Modal, Tabs, Topbar } from "../components/ui";
+import { useCallback, useEffect, useState } from "react";
+import { Circle, Share2, Square, Zap } from "lucide-react";
+import { Tabs, Topbar } from "../components/ui";
 import ShareVideo from "../components/ShareVideo";
+import MediaViewer from "../components/MediaViewer";
 import SharedVideos from "../components/SharedVideos";
-import { fileUrl, formatBytes, formatTime, native, onEvent, type MediaFile, type RecorderStatus } from "../lib/native";
+import { fileUrl, formatBytes, native, onEvent, type MediaFile, type RecorderStatus } from "../lib/native";
 import { spaceName, useApp } from "../lib/store";
 
 export function RecorderControls({ status, setStatus }: { status: RecorderStatus | null; setStatus: (s: RecorderStatus) => void }) {
@@ -111,80 +111,22 @@ function LocalClips() {
 }
 
 function LocalClipModal({ file, onClose, onChanged }: { file: MediaFile; onClose: () => void; onChanged: () => void }) {
-  const { space, teams, showToast } = useApp();
-  const v = useRef<HTMLVideoElement>(null);
+  const { space, teams } = useApp();
   const [sharing, setSharing] = useState(false);
-  const [dur, setDur] = useState(0);
-  const [inT, setIn] = useState(0);
-  const [outT, setOut] = useState<number | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-
-  const act = async (label: string, f: () => Promise<unknown>) => {
-    setBusy(label);
-    try {
-      await f();
-    } catch (e) {
-      showToast(String(e));
-    }
-    setBusy(null);
-  };
-
   return (
-    <Modal title={file.name} onClose={onClose}>
-      <video
-        ref={v}
-        src={fileUrl(file.path)}
-        controls
-        autoPlay
-        style={{ width: "100%", maxHeight: "60vh", background: "#000", borderRadius: 10 }}
-        onLoadedMetadata={(e) => setDur(e.currentTarget.duration)}
+    <>
+      <MediaViewer
+        file={file}
+        kind="clip"
+        onClose={onClose}
+        onChanged={onChanged}
+        shareButton={
+          <button className="btn small primary" onClick={() => setSharing(true)}>
+            <Share2 size={14} /> Share to {spaceName(teams, space)}
+          </button>
+        }
       />
-      <div className="row">
-        <button className="btn small" onClick={() => setIn(v.current?.currentTime ?? 0)}>
-          Set start ({formatTime(inT)})
-        </button>
-        <button className="btn small" onClick={() => setOut(v.current?.currentTime ?? 0)}>
-          Set end ({formatTime(outT ?? dur)})
-        </button>
-        <button
-          className="btn small"
-          disabled={!!busy || (outT ?? dur) <= inT}
-          onClick={() =>
-            act("Trimming", async () => {
-              await native.trimMedia(file.path, inT, outT ?? dur);
-              showToast("Trimmed copy saved");
-              onChanged();
-            })
-          }
-        >
-          <Scissors size={14} /> Save trimmed copy
-        </button>
-        <div className="grow" />
-        <button className="btn small" onClick={() => native.showInFolder(file.path)}>
-          <FolderOpen size={14} /> Show in folder
-        </button>
-        <button
-          className="btn small"
-          onClick={async () => {
-            const name = await askText("Rename clip", { label: "Name", value: file.name });
-            if (name) act("Renaming", async () => (await native.renameMedia(file.path, name), onChanged()));
-          }}
-        >
-          <Pencil size={14} /> Rename
-        </button>
-        <button
-          className="btn small danger"
-          onClick={async () => (await ask("Delete this clip?", { message: "It goes to the Recycle Bin.", ok: "Delete" })) && act("Deleting", async () => (await native.deleteMedia(file.path), onChanged()))}
-        >
-          <Trash2 size={14} /> Delete
-        </button>
-        <button className="btn small primary" onClick={() => setSharing(true)}>
-          <Share2 size={14} /> Share to {spaceName(teams, space)}
-        </button>
-      </div>
-      {busy && <span className="muted small">{busy}...</span>}
       {sharing && <ShareVideo kind="clip" localPath={file.path} defaultTitle={file.name} onClose={() => setSharing(false)} onDone={() => setSharing(false)} />}
-    </Modal>
+    </>
   );
 }
-

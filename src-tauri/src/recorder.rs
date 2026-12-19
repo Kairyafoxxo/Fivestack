@@ -38,6 +38,8 @@ pub struct Recorder {
     /// First segment index to keep for the running VOD (u64::MAX = no VOD).
     keep_from: Arc<AtomicU64>,
     vod_started: Option<chrono::DateTime<Local>>,
+    /// Moments marked during the running VOD, in seconds from its start.
+    vod_marks: Vec<f64>,
     started_at: Option<Instant>,
     pub status: Status,
 }
@@ -72,6 +74,7 @@ impl Recorder {
             janitor_stop: Arc::new(AtomicBool::new(false)),
             keep_from: Arc::new(AtomicU64::new(u64::MAX)),
             vod_started: None,
+            vod_marks: Vec::new(),
             started_at: None,
             status: Status::default(),
         }
@@ -237,25 +240,58 @@ impl Recorder {
         self.status.vod_started_at = Some(now.to_rfc3339());
     }
 
-    /// Join every segment since the VOD started into one mp4.
-    pub fn stop_vod(&mut self, settings: &Settings) -> anyhow::Result<PathBuf> {
+    /// Mark this moment in the running VOD. Returns the offset in seconds.
+    pub fn mark(&mut self) -> Option<f64> {
+        let started = self.vod_started?;
+        let t = (Local::now() - started).num_milliseconds() as f64 / 1000.0;
+        self.vod_marks.push(t);
+        Some(t)
+    }
+
+    /// End the VOD and hand back what's needed to build the file, so the slow
+    /// join can run without holding the recorder lock.
+    pub fn finish_vod(&mut self, settings: &Settings) -> anyhow::Result<(Vec<PathBuf>, PathBuf, Vec<f64>)> {
         let started = self.vod_started.take().ok_or_else(|| anyhow::anyhow!("no VOD running"))?;
-        let from = self.keep_from.swap(u64::MAX, Ordering::SeqCst);
+        let marks = std::mem::take(&mut self.vod_marks);
+        let from = self.keep_from.load(Ordering::SeqCst);
         self.status.vod_recording = false;
         self.status.vod_started_at = None;
-        let segs: Vec<PathBuf> = segments(&self.segment_dir)
-            .into_iter()
-            .filter(|(i, _)| *i >= from)
-            .map(|(_, p)| p)
-            .collect();
+        let segs: Vec<PathBuf> = segments(&self.segment_dir).into_iter().filter(|(i, _)| *i >= from).map(|(_, p)| p).collect();
         anyhow::ensure!(!segs.is_empty(), "VOD has no footage");
+        // Copy the segments aside so the janitor can resume trimming right away.
+        let tmp = std::env::temp_dir().join(format!("fivestack-vod-{}", started.timestamp_millis()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp)?;
+        let mut copies = Vec::with_capacity(segs.len());
+        for (n, s) in segs.iter().enumerate() {
+            let dst = tmp.join(format!("{n:06}.ts"));
+            if std::fs::hard_link(s, &dst).is_ok() || std::fs::copy(s, &dst).is_ok() {
+                copies.push(dst);
+            }
+        }
+        self.keep_from.store(u64::MAX, Ordering::SeqCst);
         std::fs::create_dir_all(&settings.vods_dir)?;
-        let out = settings
-            .vods_dir
-            .join(format!("VOD {}.mp4", started.format("%Y-%m-%d %H-%M-%S")));
-        ffmpeg::concat(settings, &segs, &out)?;
+        let out = settings.vods_dir.join(format!("VOD {}.mp4", started.format("%Y-%m-%d %H-%M-%S")));
+        Ok((copies, out, marks))
+    }
+
+    /// Join every segment since the VOD started into one mp4.
+    pub fn stop_vod(&mut self, settings: &Settings) -> anyhow::Result<PathBuf> {
+        let (segs, out, marks) = self.finish_vod(settings)?;
+        build_vod(settings, &segs, &out, &marks)?;
         Ok(out)
     }
+}
+
+/// Join the copied VOD segments into the final file (slow for long sessions).
+pub fn build_vod(settings: &Settings, segs: &[PathBuf], out: &Path, marks: &[f64]) -> anyhow::Result<()> {
+    let r = ffmpeg::concat(settings, segs, out);
+    if let Some(dir) = segs.first().and_then(|p| p.parent()) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    r?;
+    crate::library::write_markers(out, marks);
+    Ok(())
 }
 
 /// Save a clip from already-collected segments. Runs on a worker thread.
@@ -282,4 +318,82 @@ pub fn save_clip(settings: &Settings, segs: Vec<PathBuf>) -> anyhow::Result<Path
     r?;
     let _ = ffmpeg::thumbnail(settings, &out, &crate::library::thumb_path(&out));
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::EncoderPref;
+
+    fn dur(s: &Settings, p: &Path) -> f64 {
+        ffmpeg::duration(s, p).unwrap_or(0.0)
+    }
+
+    /// The whole clipping/VOD flow against a real ffmpeg, with a test pattern
+    /// instead of screen capture. Needs FIVESTACK_FFMPEG and FIVESTACK_TEST_PATTERN.
+    #[test]
+    fn clip_and_vod_flow() {
+        let Some(bin) = std::env::var_os("FIVESTACK_FFMPEG") else { return };
+        if std::env::var_os("FIVESTACK_TEST_PATTERN").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join("fivestack-flow-test");
+        let _ = std::fs::remove_dir_all(&root);
+        let s = Settings {
+            ffmpeg_path: Some(PathBuf::from(bin)),
+            encoder: EncoderPref::Cpu,
+            fps: 30,
+            bitrate_mbps: 4,
+            replay_seconds: 6,
+            clips_dir: root.join("clips"),
+            vods_dir: root.join("vods"),
+            record_system_audio: false,
+            record_mic: false,
+            ..Settings::default()
+        };
+        let mut rec = Recorder::new(root.join("cache").join("replay"));
+        rec.start(&s).expect("start buffer");
+        std::thread::sleep(Duration::from_secs(9));
+        assert!(rec.is_running(), "buffer died: {:?}", rec.status.last_error);
+
+        // Clip: about replay_seconds long.
+        let clip = save_clip(&s, rec.clip_segments(s.replay_seconds)).expect("save clip");
+        let cd = dur(&s, &clip);
+        println!("clip {} = {cd:.2}s", clip.display());
+        assert!((5.0..=10.5).contains(&cd), "clip length {cd}");
+
+        // VOD with a marker.
+        rec.start_vod();
+        std::thread::sleep(Duration::from_secs(3));
+        let m = rec.mark().expect("mark");
+        std::thread::sleep(Duration::from_secs(5));
+        let (segs, out, marks) = rec.finish_vod(&s).expect("finish vod");
+        build_vod(&s, &segs, &out, &marks).expect("build vod");
+        let vd = dur(&s, &out);
+        println!("vod {} = {vd:.2}s, marks {marks:?}", out.display());
+        assert!((6.0..=12.5).contains(&vd), "vod length {vd}");
+        assert!((2.5..=4.0).contains(&m));
+        assert_eq!(crate::library::read_markers(&out), marks);
+        assert!(rec.is_running(), "buffer should keep running after a VOD");
+
+        // Exact trim, fast trim, Discord export, thumbnail.
+        let t1 = s.clips_dir.join("exact.mp4");
+        ffmpeg::trim_exact(&s, &clip, 1.0, 4.0, &t1).expect("exact trim");
+        let td = dur(&s, &t1);
+        println!("exact trim = {td:.2}s");
+        assert!((td - 3.0).abs() < 0.2, "exact trim {td}");
+        let t2 = s.clips_dir.join("fast.mp4");
+        ffmpeg::trim(&s, &clip, 1.0, 4.0, &t2).expect("fast trim");
+        let small = s.clips_dir.join("small.mp4");
+        ffmpeg::export_small(&s, &out, 5.0, &small).expect("export");
+        let sz = std::fs::metadata(&small).unwrap().len();
+        println!("export = {sz} bytes");
+        assert!(sz < 5 * 1024 * 1024, "export too big: {sz}");
+        let th = crate::library::thumb_path(&clip);
+        ffmpeg::thumbnail(&s, &clip, &th).expect("thumbnail");
+        assert!(th.exists());
+
+        rec.stop(&s);
+        assert!(!rec.is_running());
+    }
 }

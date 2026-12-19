@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Pause, Pen, Play, Send, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  ChevronLeft, ChevronRight, Maximize, Pause, Pen, Play, Send, SkipBack, SkipForward, Trash2, Volume2, VolumeX, X,
+} from "lucide-react";
+import Timeline from "./Timeline";
 import { db, newId, useCollection } from "../lib/db";
 import { displayName, useApp } from "../lib/store";
 import { formatTime } from "../lib/native";
@@ -36,7 +39,34 @@ function useLocalNotes(key: string) {
   return { read, write };
 }
 
-export default function VideoReview({ src, target }: { src: string; target: NoteTarget }) {
+export interface PlayerHandle {
+  time: number;
+  duration: number;
+  seek: (t: number) => void;
+  pause: () => void;
+}
+
+export default function VideoReview({
+  src,
+  target,
+  markers = [],
+  range,
+  playerRef,
+  below,
+  onKey,
+}: {
+  src: string;
+  target: NoteTarget;
+  /** VOD moment markers, in seconds. */
+  markers?: number[];
+  /** Highlighted in/out selection on the timeline. */
+  range?: { start: number; end: number } | null;
+  playerRef?: React.MutableRefObject<PlayerHandle | null>;
+  /** Extra controls under the player (e.g. cutting tools). */
+  below?: ReactNode;
+  /** Extra keyboard shortcuts (return true if handled). */
+  onKey?: (e: KeyboardEvent) => boolean;
+}) {
   const { space, me, names } = useApp();
   const [localNotes, setLocalNotes] = useState<Note[]>([]);
   const [text, setText] = useState("");
@@ -51,6 +81,10 @@ export default function VideoReview({ src, target }: { src: string; target: Note
   const video = useRef<HTMLVideoElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const [state, setState] = useState({ time: 0, duration: 0, playing: false });
+  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const box = useRef<HTMLDivElement>(null);
+  const resumeAfterScrub = useRef(false);
 
   useEffect(() => {
     if (!yt) return;
@@ -86,11 +120,26 @@ export default function VideoReview({ src, target }: { src: string; target: Note
       }
     : {
         ...state,
-        seek: (t) => video.current && (video.current.currentTime = t),
+        seek: (t) => {
+          if (!video.current) return;
+          const c = Math.min(Math.max(0, t), video.current.duration || t);
+          video.current.currentTime = c;
+          setState((s) => ({ ...s, time: c }));
+        },
         toggle: () => (video.current?.paused ? video.current.play() : video.current?.pause()),
         pause: () => video.current?.pause(),
         setRate: (r) => video.current && (video.current.playbackRate = r),
       };
+
+  if (playerRef) playerRef.current = { time: player.time, duration: player.duration, seek: player.seek, pause: player.pause };
+  const step = (d: number) => (player.pause(), player.seek(player.time + d));
+  const sortedMarks = [...markers].sort((a, b) => a - b);
+  const jumpMark = (dir: 1 | -1) => {
+    const t = player.time;
+    const m = dir > 0 ? sortedMarks.find((x) => x > t + 0.5) : [...sortedMarks].reverse().find((x) => x < t - 0.5);
+    if (m != null) player.seek(Math.max(0, m - 3)); // a few seconds of lead-in
+  };
+  const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : box.current?.requestFullscreen());
 
   // ---- notes storage
   const team = useCollection<Omit<Note, "id" | "author_id"> & { target: string }>(space, "note");
@@ -137,11 +186,22 @@ export default function VideoReview({ src, target }: { src: string; target: Note
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).tagName.match(/INPUT|TEXTAREA|SELECT/)) return;
-      if (e.key === " ") (e.preventDefault(), player.toggle());
-      if (e.key === "ArrowLeft") player.seek(Math.max(0, player.time - 5));
-      if (e.key === "ArrowRight") player.seek(player.time + 5);
-      if (e.key === ",") (player.pause(), player.seek(Math.max(0, player.time - 1 / 60)));
-      if (e.key === ".") (player.pause(), player.seek(player.time + 1 / 60));
+      if (document.querySelectorAll(".modal").length > 1) return; // a dialog is on top
+      if (onKey?.(e)) return;
+      const k = e.key.toLowerCase();
+      const small = e.shiftKey ? 1 : 5;
+      if (k === " " || k === "k") (e.preventDefault(), player.toggle());
+      else if (k === "arrowleft") (e.preventDefault(), player.seek(Math.max(0, player.time - small)));
+      else if (k === "arrowright") (e.preventDefault(), player.seek(player.time + small));
+      else if (k === "j") player.seek(Math.max(0, player.time - 10));
+      else if (k === "l") player.seek(player.time + 10);
+      else if (k === ",") step(-1 / 60);
+      else if (k === ".") step(1 / 60);
+      else if (k === "m" && video.current) (video.current.muted = !video.current.muted), setMuted(video.current.muted);
+      else if (k === "f" && !yt) fullscreen();
+      else if (k === "[") jumpMark(-1);
+      else if (k === "]") jumpMark(1);
+      else if (/^[0-9]$/.test(k) && !e.ctrlKey) player.seek((Number(k) / 10) * (player.duration || 0));
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
@@ -160,7 +220,7 @@ export default function VideoReview({ src, target }: { src: string; target: Note
   return (
     <div className="review">
       <div className="col">
-        <div className="video-box">
+        <div className="video-box" ref={box}>
           {yt ? (
             <iframe
               ref={frame}
@@ -173,10 +233,24 @@ export default function VideoReview({ src, target }: { src: string; target: Note
               ref={video}
               src={src}
               onClick={() => !drawing && player.toggle()}
-              onTimeUpdate={(e) => setState((s) => ({ ...s, time: e.currentTarget.currentTime }))}
-              onLoadedMetadata={(e) => setState((s) => ({ ...s, duration: e.currentTarget.duration }))}
+              // Read the values now: React clears currentTarget before the updater runs.
+              onTimeUpdate={(e) => {
+                const time = e.currentTarget.currentTime;
+                setState((s) => ({ ...s, time }));
+              }}
+              onLoadedMetadata={(e) => {
+                const duration = e.currentTarget.duration;
+                setState((s) => ({ ...s, duration }));
+              }}
+              onDurationChange={(e) => {
+                const duration = e.currentTarget.duration;
+                if (Number.isFinite(duration)) setState((s) => ({ ...s, duration }));
+              }}
               onPlay={() => (setState((s) => ({ ...s, playing: true })), setShown(null))}
               onPause={() => setState((s) => ({ ...s, playing: false }))}
+              onVolumeChange={(e) => (setMuted(e.currentTarget.muted), setVolume(e.currentTarget.volume))}
+              onDoubleClick={() => !drawing && fullscreen()}
+              preload="auto"
             />
           )}
           {(drawing || shown) && (
@@ -203,28 +277,54 @@ export default function VideoReview({ src, target }: { src: string; target: Note
             </svg>
           )}
         </div>
-        <div
-          className="timeline"
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            player.seek(((e.clientX - r.left) / r.width) * (player.duration || 0));
+        <Timeline
+          time={player.time}
+          duration={player.duration}
+          onSeek={player.seek}
+          notes={notes.map((n) => ({ t: n.t, title: n.body }))}
+          markers={markers}
+          range={range}
+          onScrub={(on) => {
+            if (on) {
+              resumeAfterScrub.current = player.playing;
+              player.pause();
+            } else if (resumeAfterScrub.current) player.toggle();
           }}
-        >
-          <div className="fill" style={{ width: `${(player.time / (player.duration || 1)) * 100}%` }} />
-          {notes.map((n) => (
-            <div key={n.id} className="mark" style={{ left: `${(n.t / (player.duration || 1)) * 100}%` }} title={n.body} />
-          ))}
-        </div>
-        <div className="row">
-          <button className="btn" onClick={player.toggle}>
-            {player.playing ? <Pause size={15} /> : <Play size={15} />}
+        />
+        <div className="player-bar">
+          <button className="icon-btn" title="Play / pause (Space)" onClick={player.toggle}>
+            {player.playing ? <Pause size={17} /> : <Play size={17} />}
           </button>
-          <span className="muted" style={{ fontVariantNumeric: "tabular-nums" }}>
+          <button className="icon-btn" title="Back 5s (←, Shift+← 1s)" onClick={() => player.seek(Math.max(0, player.time - 5))}>
+            <SkipBack size={16} />
+          </button>
+          <button className="icon-btn" title="Forward 5s (→)" onClick={() => player.seek(player.time + 5)}>
+            <SkipForward size={16} />
+          </button>
+          <button className="icon-btn" title="Previous frame (,)" onClick={() => step(-1 / 60)}>
+            <ChevronLeft size={16} />
+          </button>
+          <button className="icon-btn" title="Next frame (.)" onClick={() => step(1 / 60)}>
+            <ChevronRight size={16} />
+          </button>
+          <span className="t small">
             {formatTime(player.time)} / {formatTime(player.duration)}
           </span>
+          {sortedMarks.length > 0 && (
+            <>
+              <button className="btn small" title="Previous marked moment ([)" onClick={() => jumpMark(-1)}>
+                ◀ Moment
+              </button>
+              <button className="btn small" title="Next marked moment (])" onClick={() => jumpMark(1)}>
+                Moment ▶
+              </button>
+            </>
+          )}
+          <div className="grow" />
           <select
             className="input"
-            style={{ width: 80 }}
+            style={{ width: 76 }}
+            title="Playback speed"
             value={rate}
             onChange={(e) => {
               const r = Number(e.target.value);
@@ -232,14 +332,44 @@ export default function VideoReview({ src, target }: { src: string; target: Note
               player.setRate(r);
             }}
           >
-            {[0.25, 0.5, 0.75, 1, 1.5, 2].map((r) => (
+            {[0.1, 0.25, 0.5, 0.75, 1, 1.5, 2].map((r) => (
               <option key={r} value={r}>
                 {r}x
               </option>
             ))}
           </select>
-          <span className="small muted grow">Space play/pause · ←/→ 5s · , . frame step</span>
+          {!yt && (
+            <>
+              <button
+                className="icon-btn"
+                title="Mute (M)"
+                onClick={() => video.current && ((video.current.muted = !video.current.muted), setMuted(video.current.muted))}
+              >
+                {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                style={{ width: 80 }}
+                onChange={(e) => {
+                  if (!video.current) return;
+                  video.current.volume = Number(e.target.value);
+                  video.current.muted = false;
+                }}
+              />
+              <button className="icon-btn" title="Fullscreen (F)" onClick={fullscreen}>
+                <Maximize size={16} />
+              </button>
+            </>
+          )}
         </div>
+        <span className="small muted">
+          Space play · ←/→ 5s (Shift 1s) · J/L 10s · , . frame · 0-9 jump · drag the bar to scrub{sortedMarks.length ? " · [ ] moments" : ""}
+        </span>
+        {below}
       </div>
       <div className="col" style={{ minHeight: 0 }}>
         <strong>Notes {target.kind === "local" && <span className="small muted">(only on this PC)</span>}</strong>

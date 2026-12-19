@@ -65,7 +65,9 @@ fn basic_gpu_args(codec: &str, mode: u8, b: &str) -> Vec<String> {
 fn encoder_args(enc: EncoderPref, mode: u8, fps: u32, bitrate_mbps: u32) -> Vec<String> {
     let b = format!("{bitrate_mbps}M");
     let buf = format!("{}M", bitrate_mbps * 2);
-    let gop = (fps * SEGMENT_SECS).to_string();
+    // 1 s keyframe interval: snappy seeking in clips and VODs, and every
+    // 2 s segment boundary is still a keyframe (forced below).
+    let gop = fps.to_string();
     let codec = match enc {
         EncoderPref::Nvenc => Some("h264_nvenc"),
         EncoderPref::Amf => Some("h264_amf"),
@@ -103,7 +105,8 @@ fn encoder_args(enc: EncoderPref, mode: u8, fps: u32, bitrate_mbps: u32) -> Vec<
         .collect(),
         // Last resort only: copies frames to system memory and encodes on the CPU.
         EncoderPref::Cpu | EncoderPref::Auto => vec![
-            "-vf", "hwdownload,format=bgra,format=yuv420p", "-c:v", "libx264", "-preset",
+            "-vf",
+            if std::env::var_os("FIVESTACK_TEST_PATTERN").is_some() { "format=yuv420p" } else { "hwdownload,format=bgra,format=yuv420p" }, "-c:v", "libx264", "-preset",
             "ultrafast", "-tune", "zerolatency", "-threads", "2", "-b:v", &b, "-maxrate", &b,
             "-bufsize", &buf,
         ]
@@ -124,6 +127,10 @@ fn encoder_args(enc: EncoderPref, mode: u8, fps: u32, bitrate_mbps: u32) -> Vec<
 }
 
 fn ddagrab_input(monitor: u32, fps: u32) -> Vec<String> {
+    // Tests on machines without a GPU use a moving test pattern instead.
+    if std::env::var_os("FIVESTACK_TEST_PATTERN").is_some() {
+        return vec!["-f".into(), "lavfi".into(), "-i".into(), format!("testsrc2=size=1280x720:rate={fps}")];
+    }
     vec![
         "-f".into(),
         "lavfi".into(),
@@ -255,6 +262,62 @@ pub fn thumbnail(settings: &Settings, video: &Path, out: &Path) -> anyhow::Resul
         .status()?;
     anyhow::ensure!(status.success(), "thumbnail failed");
     Ok(())
+}
+
+/// Length of a video in seconds (read from ffmpeg's own banner).
+pub fn duration(settings: &Settings, video: &Path) -> Option<f64> {
+    let out = command(&binary(settings)).args(["-hide_banner", "-i"]).arg(video).stdin(Stdio::null()).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stderr);
+    let d = text.split("Duration: ").nth(1)?.split(',').next()?.trim().to_string();
+    let mut secs = 0.0;
+    for part in d.split(':') {
+        secs = secs * 60.0 + part.parse::<f64>().ok()?;
+    }
+    Some(secs)
+}
+
+fn run(settings: &Settings, args: &[String], what: &str) -> anyhow::Result<()> {
+    let out = command(&binary(settings)).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output()?;
+    if !out.status.success() {
+        anyhow::bail!("{what} failed: {}", last_lines(&String::from_utf8_lossy(&out.stderr), 2));
+    }
+    Ok(())
+}
+
+/// Frame-accurate cut: re-encodes just the selected part (low priority, CPU).
+pub fn trim_exact(settings: &Settings, input: &Path, start: f64, end: f64, out: &Path) -> anyhow::Result<()> {
+    let args: Vec<String> = vec![
+        "-hide_banner".into(), "-loglevel".into(), "error".into(), "-y".into(),
+        "-ss".into(), format!("{start:.3}"), "-i".into(), input.to_string_lossy().into_owned(),
+        "-t".into(), format!("{:.3}", end - start),
+        "-c:v".into(), "libx264".into(), "-preset".into(), "veryfast".into(), "-crf".into(), "18".into(),
+        "-pix_fmt".into(), "yuv420p".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "160k".into(),
+        "-movflags".into(), "+faststart".into(), out.to_string_lossy().into_owned(),
+    ];
+    run(settings, &args, "trim")
+}
+
+/// Re-encode a copy that fits under `target_mb` (Discord's upload limit).
+pub fn export_small(settings: &Settings, input: &Path, target_mb: f64, out: &Path) -> anyhow::Result<()> {
+    let dur = duration(settings, input).filter(|d| *d > 0.0).ok_or_else(|| anyhow::anyhow!("couldn't read the video length"))?;
+    let audio_k = 96.0;
+    // 92% of the budget for safety (container overhead, rate control drift).
+    let total_k = target_mb * 8.0 * 1024.0 * 0.92 / dur;
+    let video_k = (total_k - audio_k).max(150.0);
+    anyhow::ensure!(total_k > audio_k + 150.0, "this video is too long to fit in {target_mb} MB; trim it first");
+    let height = if video_k < 1500.0 { 540 } else if video_k < 4000.0 { 720 } else { 1080 };
+    let fps = if video_k < 2500.0 { 30 } else { 60 };
+    let args: Vec<String> = vec![
+        "-hide_banner".into(), "-loglevel".into(), "error".into(), "-y".into(),
+        "-i".into(), input.to_string_lossy().into_owned(),
+        "-vf".into(), format!("scale=-2:'min({height},ih)',fps={fps}"),
+        "-c:v".into(), "libx264".into(), "-preset".into(), "veryfast".into(),
+        "-b:v".into(), format!("{video_k:.0}k"), "-maxrate".into(), format!("{video_k:.0}k"),
+        "-bufsize".into(), format!("{:.0}k", video_k * 2.0), "-pix_fmt".into(), "yuv420p".into(),
+        "-c:a".into(), "aac".into(), "-b:a".into(), format!("{audio_k:.0}k"),
+        "-movflags".into(), "+faststart".into(), out.to_string_lossy().into_owned(),
+    ];
+    run(settings, &args, "export")
 }
 
 /// Cut a section out of a clip without re-encoding.

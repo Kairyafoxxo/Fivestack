@@ -27,6 +27,11 @@ pub struct Settings {
     pub clip_hotkey: String,
     /// Global hotkey that starts/stops a VOD recording manually.
     pub vod_hotkey: String,
+    /// Global hotkey that marks a moment in the running VOD.
+    pub mark_hotkey: String,
+    /// Keep the VOD folder under this many GB by deleting the oldest
+    /// auto-named VODs. 0 = no limit.
+    pub vod_limit_gb: u32,
     pub fps: u32,
     /// Video bitrate in Mbit/s.
     pub bitrate_mbps: u32,
@@ -71,6 +76,8 @@ impl Default for Settings {
             replay_seconds: 30,
             clip_hotkey: "F8".into(),
             vod_hotkey: "Shift+F8".into(),
+            mark_hotkey: "F9".into(),
+            vod_limit_gb: 0,
             fps: 60,
             bitrate_mbps: 20,
             encoder: EncoderPref::Auto,

@@ -20,6 +20,51 @@ pub fn thumb_path(video: &Path) -> PathBuf {
     dir.join(format!("{stem}.jpg"))
 }
 
+/// Moment markers (seconds) saved next to a VOD.
+pub fn markers_path(video: &Path) -> PathBuf {
+    thumb_path(video).with_extension("markers.json")
+}
+
+pub fn read_markers(video: &Path) -> Vec<f64> {
+    std::fs::read(markers_path(video)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn write_markers(video: &Path, marks: &[f64]) {
+    if marks.is_empty() {
+        return;
+    }
+    let p = markers_path(video);
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(p, serde_json::to_vec(marks).unwrap_or_default());
+}
+
+/// Keep the VOD folder under `limit_bytes` by permanently deleting the oldest
+/// auto-named VODs ("VOD ..."). Renamed VODs are never touched.
+pub fn prune_vods(dir: &Path, limit_bytes: u64) -> Vec<PathBuf> {
+    let mut files = list(dir);
+    let mut total: u64 = files.iter().map(|f| f.size).sum();
+    files.sort_by_key(|f| f.modified);
+    let mut removed = Vec::new();
+    for f in files {
+        if total <= limit_bytes {
+            break;
+        }
+        if !f.name.starts_with("VOD ") {
+            continue;
+        }
+        let p = PathBuf::from(&f.path);
+        if std::fs::remove_file(&p).is_ok() {
+            let _ = std::fs::remove_file(thumb_path(&p));
+            let _ = std::fs::remove_file(markers_path(&p));
+            total = total.saturating_sub(f.size);
+            removed.push(p);
+        }
+    }
+    removed
+}
+
 pub fn list(dir: &Path) -> Vec<MediaFile> {
     let mut out: Vec<MediaFile> = std::fs::read_dir(dir)
         .map(|rd| {
@@ -81,6 +126,10 @@ pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<PathBuf> {
     if t.exists() {
         let _ = std::fs::rename(&t, thumb_path(&dst));
     }
+    let m = markers_path(path);
+    if m.exists() {
+        let _ = std::fs::rename(&m, markers_path(&dst));
+    }
     Ok(dst)
 }
 
@@ -88,5 +137,6 @@ pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<PathBuf> {
 pub fn delete(path: &Path) -> anyhow::Result<()> {
     trash::delete(path)?;
     let _ = std::fs::remove_file(thumb_path(path));
+    let _ = std::fs::remove_file(markers_path(path));
     Ok(())
 }

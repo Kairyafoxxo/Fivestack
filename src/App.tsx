@@ -50,6 +50,7 @@ export default function App() {
       onEvent<RecorderStatus>("recorder-status", setStatus),
       onEvent<string>("clip-saved", () => showToast("Clip saved")),
       onEvent<string>("clip-error", (m) => showToast(`Clip failed: ${m}`)),
+      onEvent<string>("vod-saving", () => showToast("Saving your VOD...")),
       onEvent<string>("vod-saved", () => showToast("VOD saved")),
     ];
     checkForUpdate().then(setUpdate).catch(() => {});
