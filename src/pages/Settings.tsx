@@ -26,6 +26,39 @@ function Toggle({ label, hint, value, onChange }: { label: string; hint?: string
   );
 }
 
+/** Picks an audio device by name. Empty means "follow the Windows default". */
+function DeviceSelect(props: {
+  label: string;
+  hint?: string;
+  value: string | null;
+  options: string[];
+  disabled?: boolean;
+  onFocus: () => void;
+  onChange: (v: string | null) => void;
+}) {
+  const { label, hint, value, options, disabled, onFocus, onChange } = props;
+  const missing = value && !options.includes(value);
+  return (
+    <label className="field" style={{ opacity: disabled ? 0.5 : 1 }}>
+      {label}
+      <select
+        className="input"
+        value={value ?? ""}
+        disabled={disabled}
+        onFocus={onFocus}
+        onChange={(e) => onChange(e.target.value || null)}
+      >
+        <option value="">Windows default</option>
+        {missing && <option value={value}>{value} (not connected)</option>}
+        {options.map((o) => (
+          <option key={o} value={o}>{o}</option>
+        ))}
+      </select>
+      {hint && <span className="small muted">{hint}</span>}
+    </label>
+  );
+}
+
 /** Captures a key combo in Tauri accelerator format, e.g. "Shift+F8". */
 function HotkeyInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const [listening, setListening] = useState(false);
@@ -58,11 +91,14 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
   const [probing, setProbing] = useState(false);
   const [data, setData] = useState<{ path: string; sizeBytes: number } | null>(null);
   const [moving, setMoving] = useState(false);
+  const [devices, setDevices] = useState<{ outputs: string[]; inputs: string[] }>({ outputs: [], inputs: [] });
+  const loadDevices = () => native.listAudioDevices().then(setDevices).catch(() => {});
 
   useEffect(() => {
     native.getSettings().then(setS).catch(() => {});
     getVersion().then(setVersion).catch(() => {});
     native.dataDirInfo().then(setData).catch(() => {});
+    loadDevices();
   }, []);
 
   if (!s) return <><Topbar title="Settings" /><div className="page muted">Loading...</div></>;
@@ -74,6 +110,7 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
       setS(await native.saveSettings(next));
     } catch (e) {
       showToast(String(e));
+      native.getSettings().then(setS).catch(() => {});
     }
   };
 
@@ -196,7 +233,24 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
           <div className="card col">
             <strong>Audio</strong>
             <Toggle label="Game and desktop audio" value={s.recordSystemAudio} onChange={(v) => save({ recordSystemAudio: v })} />
-            <Toggle label="Microphone" hint="Your default Windows mic" value={s.recordMic} onChange={(v) => save({ recordMic: v })} />
+            <DeviceSelect
+              label="Audio output to record"
+              hint="The headset or speakers you hear the game through."
+              value={s.outputDevice}
+              options={devices.outputs}
+              disabled={!s.recordSystemAudio}
+              onFocus={loadDevices}
+              onChange={(v) => save({ outputDevice: v })}
+            />
+            <Toggle label="Microphone" value={s.recordMic} onChange={(v) => save({ recordMic: v })} />
+            <DeviceSelect
+              label="Microphone to record"
+              value={s.micDevice}
+              options={devices.inputs}
+              disabled={!s.recordMic}
+              onFocus={loadDevices}
+              onChange={(v) => save({ micDevice: v })}
+            />
           </div>
 
           <div className="card col">

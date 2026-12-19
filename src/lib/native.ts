@@ -18,6 +18,8 @@ export interface Settings {
   autoVod: boolean;
   recordSystemAudio: boolean;
   recordMic: boolean;
+  outputDevice: string | null;
+  micDevice: string | null;
   clipSound: boolean;
   runInBackground: boolean;
   launchOnStartup: boolean;
@@ -55,6 +57,7 @@ export const native = {
   saveClip: () => invoke<void>("save_clip"),
   toggleVod: () => invoke<boolean>("toggle_vod"),
   detectEncoder: () => invoke<string>("detect_encoder"),
+  listAudioDevices: () => invoke<{ outputs: string[]; inputs: string[] }>("list_audio_devices"),
   listMedia: (kind: "clips" | "vods") => invoke<MediaFile[]>("list_media", { kind }),
   renameMedia: (path: string, name: string) => invoke<string>("rename_media", { path, name }),
   deleteMedia: (path: string) => invoke<void>("delete_media", { path }),

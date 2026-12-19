@@ -23,7 +23,7 @@ const NAV: { id: Page; label: string; icon: typeof Film }[] = [
 
 export default function App() {
   const [page, setPage] = useState<Page>((localStorage.getItem("fs.page") as Page) || "clips");
-  const { teams, space, setSpace, toast, loadGameData, showToast, refreshTeams, refreshNames } = useApp();
+  const { me, teams, space, setSpace, toast, loadGameData, showToast, refreshTeams, refreshNames } = useApp();
   const [status, setStatus] = useState<RecorderStatus | null>(null);
   const [update, setUpdate] = useState<PendingUpdate | null>(null);
   const [updating, setUpdating] = useState(false);
@@ -75,7 +75,8 @@ export default function App() {
             {teams.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}
-                {!t.personal && ` (${t.online.length} online)`}
+                {/* Count includes you, since you're online whenever the app is open. */}
+                {!t.personal && ` (${t.online.filter((id) => id !== me).length + 1} online)`}
               </option>
             ))}
           </select>

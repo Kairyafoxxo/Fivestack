@@ -26,19 +26,45 @@ impl AudioPipe {
     }
 }
 
-pub fn start<W: Write + Send + 'static>(out: W, desktop: bool, mic: bool) -> AudioPipe {
+/// Which sources to record, and from which devices (None = Windows default).
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Config {
+    pub desktop: bool,
+    pub mic: bool,
+    pub output_device: Option<String>,
+    pub mic_device: Option<String>,
+}
+
+impl Config {
+    pub fn from_settings(s: &crate::settings::Settings) -> Self {
+        Self {
+            desktop: s.record_system_audio,
+            mic: s.record_mic,
+            output_device: s.output_device.clone(),
+            mic_device: s.mic_device.clone(),
+        }
+    }
+}
+
+/// Names of the audio devices Windows reports: (outputs, inputs).
+pub fn list_devices() -> (Vec<String>, Vec<String>) {
+    capture::list()
+}
+
+pub fn start<W: Write + Send + 'static>(out: W, cfg: Config) -> AudioPipe {
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
     let thread = std::thread::Builder::new()
         .name("fivestack-audio".into())
-        .spawn(move || run(out, desktop, mic, stop2))
+        .spawn(move || run(out, cfg, stop2))
         .ok();
     AudioPipe { stop, thread }
 }
 
-fn run<W: Write>(mut out: W, desktop: bool, mic: bool, stop: Arc<AtomicBool>) {
+fn run<W: Write>(mut out: W, cfg: Config, stop: Arc<AtomicBool>) {
     // Streams must be created and dropped on this thread (they are !Send on Windows).
-    let sources = capture::open(desktop, mic);
+    let sources = capture::open(&cfg);
     let started = Instant::now();
     let mut written: u64 = 0;
     let mut buf: Vec<u8> = Vec::with_capacity(48 * 2 * 4 * 20);
@@ -126,7 +152,7 @@ impl Sources {
 
 #[cfg(windows)]
 mod capture {
-    use super::{Queue, Sources};
+    use super::{Config, Queue, Sources};
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     fn open_one(device: &cpal::Device, config: cpal::SupportedStreamConfig) -> Option<(Queue, cpal::Stream)> {
@@ -167,25 +193,48 @@ mod capture {
         Some((q, stream))
     }
 
-    pub fn open(desktop: bool, mic: bool) -> Sources {
+    /// The chosen device by name, falling back to the Windows default if it is
+    /// unplugged or was never chosen.
+    fn pick(name: &Option<String>, devices: Option<Vec<cpal::Device>>, default: Option<cpal::Device>) -> Option<cpal::Device> {
+        if let (Some(name), Some(devices)) = (name, devices) {
+            if let Some(d) = devices.into_iter().find(|d| d.to_string() == *name) {
+                return Some(d);
+            }
+            log::warn!("audio device {name:?} not found, using the default");
+        }
+        default
+    }
+
+    pub fn list() -> (Vec<String>, Vec<String>) {
+        let host = cpal::default_host();
+        let names = |it: Option<Vec<cpal::Device>>| it.unwrap_or_default().iter().map(|d| d.to_string()).collect::<Vec<_>>();
+        (
+            names(host.output_devices().ok().map(|i| i.collect())),
+            names(host.input_devices().ok().map(|i| i.collect())),
+        )
+    }
+
+    pub fn open(cfg: &Config) -> Sources {
         let host = cpal::default_host();
         let mut queues = Vec::new();
         let mut streams = Vec::new();
-        if desktop {
+        if cfg.desktop {
             // On WASAPI, an input stream on an *output* device is a loopback capture.
-            if let Some(dev) = host.default_output_device() {
-                if let Ok(cfg) = dev.default_output_config() {
-                    if let Some((q, s)) = open_one(&dev, cfg) {
+            let dev = pick(&cfg.output_device, host.output_devices().ok().map(|i| i.collect()), host.default_output_device());
+            if let Some(dev) = dev {
+                if let Ok(c) = dev.default_output_config() {
+                    if let Some((q, s)) = open_one(&dev, c) {
                         queues.push(q);
                         streams.push(s);
                     }
                 }
             }
         }
-        if mic {
-            if let Some(dev) = host.default_input_device() {
-                if let Ok(cfg) = dev.default_input_config() {
-                    if let Some((q, s)) = open_one(&dev, cfg) {
+        if cfg.mic {
+            let dev = pick(&cfg.mic_device, host.input_devices().ok().map(|i| i.collect()), host.default_input_device());
+            if let Some(dev) = dev {
+                if let Ok(c) = dev.default_input_config() {
+                    if let Some((q, s)) = open_one(&dev, c) {
                         queues.push(q);
                         streams.push(s);
                     }
@@ -198,9 +247,12 @@ mod capture {
 
 #[cfg(not(windows))]
 mod capture {
-    use super::Sources;
+    use super::{Config, Sources};
+    pub fn list() -> (Vec<String>, Vec<String>) {
+        (Vec::new(), Vec::new())
+    }
     /// Recording is Windows-only; other platforms get silence so the app still builds.
-    pub fn open(_desktop: bool, _mic: bool) -> Sources {
+    pub fn open(_cfg: &Config) -> Sources {
         Sources { queues: Vec::new() }
     }
 }

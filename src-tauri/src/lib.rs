@@ -139,18 +139,25 @@ fn toggle_vod_inner(app: &AppHandle) -> anyhow::Result<bool> {
     }
 }
 
-fn register_hotkeys(app: &AppHandle) {
+/// Registers the clip and VOD hotkeys. Returns a message naming any that could
+/// not be registered (an invalid key, or one another program already owns).
+fn register_hotkeys(app: &AppHandle) -> Result<(), String> {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     let s = app.state::<AppState>().settings.lock().unwrap().clone();
     let clip = s.clip_hotkey.clone();
     let vod = s.vod_hotkey.clone();
+    let mut failed = Vec::new();
+    if clip.eq_ignore_ascii_case(&vod) {
+        return Err("The clip and VOD hotkeys can't be the same key.".into());
+    }
     if let Err(e) = gs.on_shortcut(clip.as_str(), |app, _sc, ev| {
         if ev.state() == ShortcutState::Pressed {
             save_clip_inner(app);
         }
     }) {
         log::warn!("could not register clip hotkey {clip}: {e}");
+        failed.push(format!("clip hotkey {clip}"));
     }
     if let Err(e) = gs.on_shortcut(vod.as_str(), |app, _sc, ev| {
         if ev.state() == ShortcutState::Pressed {
@@ -161,6 +168,15 @@ fn register_hotkeys(app: &AppHandle) {
         }
     }) {
         log::warn!("could not register VOD hotkey {vod}: {e}");
+        failed.push(format!("VOD hotkey {vod}"));
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Couldn't use the {}. Another program may already use it, so pick a different key.",
+            failed.join(" or ")
+        ))
     }
 }
 
@@ -284,6 +300,18 @@ fn allow_media_dirs(app: &AppHandle, s: &Settings) {
 
 // ---------------------------------------------------------------- commands
 
+#[derive(serde::Serialize)]
+struct AudioDevices {
+    outputs: Vec<String>,
+    inputs: Vec<String>,
+}
+
+#[tauri::command]
+async fn list_audio_devices() -> AudioDevices {
+    let (outputs, inputs) = tauri::async_runtime::spawn_blocking(audio::list_devices).await.unwrap_or_default();
+    AudioDevices { outputs, inputs }
+}
+
 #[tauri::command]
 fn get_settings(state: tauri::State<AppState>) -> Settings {
     state.settings.lock().unwrap().clone()
@@ -299,12 +327,21 @@ fn save_settings(app: AppHandle, state: tauri::State<AppState>, new: Settings) -
     new.replay_seconds = new.replay_seconds.clamp(5, 300);
     new.fps = new.fps.clamp(24, 144);
     new.bitrate_mbps = new.bitrate_mbps.clamp(2, 100);
-    settings::save(&app, &new).map_err(err)?;
     *state.settings.lock().unwrap() = new.clone();
-    allow_media_dirs(&app, &new);
     if new.clip_hotkey != old.clip_hotkey || new.vod_hotkey != old.vod_hotkey {
-        register_hotkeys(&app);
+        if let Err(msg) = register_hotkeys(&app) {
+            // Put the old keys back so the hotkeys keep working.
+            {
+                let mut cur = state.settings.lock().unwrap();
+                cur.clip_hotkey = old.clip_hotkey.clone();
+                cur.vod_hotkey = old.vod_hotkey.clone();
+            }
+            let _ = register_hotkeys(&app);
+            return Err(msg);
+        }
     }
+    settings::save(&app, &new).map_err(err)?;
+    allow_media_dirs(&app, &new);
     {
         use tauri_plugin_autostart::ManagerExt;
         let al = app.autolaunch();
@@ -317,6 +354,8 @@ fn save_settings(app: AppHandle, state: tauri::State<AppState>, new: Settings) -
         || new.monitor != old.monitor
         || new.record_mic != old.record_mic
         || new.record_system_audio != old.record_system_audio
+        || new.output_device != old.output_device
+        || new.mic_device != old.mic_device
         || new.replay_seconds != old.replay_seconds;
     let (running, vod) = {
         let mut r = state.recorder.lock().unwrap();
@@ -645,7 +684,7 @@ pub fn run() {
             let _ = handle.asset_protocol_scope().allow_directory(hub.blob_dir(), false);
             tauri::async_runtime::spawn(hub.clone().run());
             app.manage(hub);
-            register_hotkeys(&handle);
+            let _ = register_hotkeys(&handle);
             build_tray(&handle)?;
             spawn_game_watcher(handle.clone());
             // Started by Windows at login: stay in the tray.
@@ -663,6 +702,7 @@ pub fn run() {
             save_clip,
             toggle_vod,
             detect_encoder,
+            list_audio_devices,
             list_media,
             rename_media,
             delete_media,

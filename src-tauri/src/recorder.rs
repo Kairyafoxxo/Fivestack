@@ -111,7 +111,7 @@ impl Recorder {
             .spawn()
             .map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
         let stdin = child.stdin.take().expect("stdin is piped");
-        self.audio = Some(audio::start(stdin, settings.record_system_audio, settings.record_mic));
+        self.audio = Some(audio::start(stdin, audio::Config::from_settings(settings)));
         self.child = Some(child);
         self.started_at = Some(Instant::now());
 

@@ -39,6 +39,10 @@ pub struct Settings {
     pub auto_vod: bool,
     pub record_system_audio: bool,
     pub record_mic: bool,
+    /// Speakers/headset whose sound is recorded. None = Windows default output.
+    pub output_device: Option<String>,
+    /// Microphone to record. None = Windows default input.
+    pub mic_device: Option<String>,
     /// Short beep when a clip is saved (no overlay is ever drawn).
     pub clip_sound: bool,
     /// Keep the app running in the tray when the window is closed.
@@ -73,6 +77,8 @@ impl Default for Settings {
             auto_vod: false,
             record_system_audio: true,
             record_mic: false,
+            output_device: None,
+            mic_device: None,
             clip_sound: true,
             run_in_background: true,
             launch_on_startup: false,
