@@ -23,14 +23,20 @@ jobs:
       - run: npm ci
       - name: Type-check and build the UI
         run: npm run build
-      - name: Placeholder sidecar for cargo
+      - name: Fetch the ffmpeg we ship
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
-          New-Item -ItemType File -Force src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe | Out-Null
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-ffmpeg.ps1
       - name: Clippy
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
+      - name: Capture pipeline test with the shipped ffmpeg
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          $env:FIVESTACK_FFMPEG = (Resolve-Path binaries/ffmpeg-x86_64-pc-windows-msvc.exe).Path
+          cargo test --lib ffmpeg -- --nocapture
 
   sync:
     runs-on: ubuntu-latest

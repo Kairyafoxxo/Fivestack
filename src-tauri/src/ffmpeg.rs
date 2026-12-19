@@ -196,7 +196,9 @@ pub fn replay_args(settings: &Settings, enc: EncoderPref, mode: u8, segment_dir:
     a.extend(ddagrab_input(settings.monitor, settings.fps));
     a.extend(
         [
-            "-thread_queue_size", "1024", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i",
+            // Raw PCM input options: -sample_rate/-ch_layout (newer ffmpeg
+            // builds reject the old -ar/-ac spelling for raw input).
+            "-thread_queue_size", "1024", "-f", "f32le", "-sample_rate", "48000", "-ch_layout", "stereo", "-i",
             "pipe:0", "-map", "0:v", "-map", "1:a",
         ]
         .map(String::from),
@@ -271,3 +273,52 @@ pub fn trim(settings: &Settings, input: &Path, start: f64, end: f64, out: &Path)
     Ok(())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// End-to-end check against a real ffmpeg build: screen capture (ddagrab),
+    /// raw audio on stdin, CPU encode, 2 s segments. Runs only when
+    /// FIVESTACK_FFMPEG points at the ffmpeg.exe we ship (CI on Windows).
+    #[test]
+    fn real_capture_pipeline() {
+        let Some(bin) = std::env::var_os("FIVESTACK_FFMPEG") else { return };
+        let s = Settings { ffmpeg_path: Some(PathBuf::from(bin)), fps: 30, bitrate_mbps: 4, ..Settings::default() };
+
+        let probe = probe_encoder(&s);
+        println!("probe -> {:?} mode {}", probe.encoder, probe.mode);
+        for l in &probe.log {
+            println!("  {l}");
+        }
+
+        let dir = std::env::temp_dir().join("fivestack-pipeline-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = replay_args(&s, EncoderPref::Cpu, 0, &dir, 0);
+        let mut child = command(&binary(&s))
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn ffmpeg");
+        let mut stdin = child.stdin.take().unwrap();
+        // 7 seconds of silence, paced like the real mixer.
+        let chunk = vec![0u8; 48_000 / 10 * 2 * 4];
+        for _ in 0..70 {
+            if stdin.write_all(&chunk).is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        println!("ffmpeg exit {:?}\n{err}", out.status);
+        let segs = std::fs::read_dir(&dir).unwrap().count();
+        println!("segments: {segs}");
+        assert!(segs >= 2, "capture produced {segs} segments: {err}");
+    }
+}
