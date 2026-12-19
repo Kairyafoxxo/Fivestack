@@ -57,7 +57,18 @@ export default function Clips({ status, setStatus }: { status: RecorderStatus | 
         )}
         <RecorderControls status={status} setStatus={setStatus} />
       </Topbar>
-      <div className="page">{tab === "mine" ? <LocalClips /> : <SharedVideos kind="clip" />}</div>
+      <div className="page">
+        {status?.lastError && !status.buffering && (
+          <div className="card col" style={{ borderColor: "var(--accent)", marginBottom: 14 }}>
+            <strong>Recording isn't running</strong>
+            <span className="small muted" style={{ userSelect: "text" }}>{status.lastError}</span>
+            <span className="small muted">
+              If this happens when Valorant opens, set Valorant's Display Mode to Windowed Fullscreen, then press Start replay buffer. You can also try Settings, then Test GPU encoder.
+            </span>
+          </div>
+        )}
+        {tab === "mine" ? <LocalClips /> : <SharedVideos kind="clip" />}
+      </div>
     </>
   );
 }

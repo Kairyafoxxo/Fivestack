@@ -36,6 +36,8 @@ export interface RecorderStatus {
   encoder: string | null;
   gameRunning: boolean;
   lastError: string | null;
+  probeLog: string[];
+  wanted: boolean;
 }
 
 export interface MediaFile {

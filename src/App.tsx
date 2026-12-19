@@ -87,7 +87,9 @@ export default function App() {
           {status?.buffering ? (
             <span className="pill live">Replay buffer ({status.encoder ?? "gpu"})</span>
           ) : (
-            <span className="pill">Buffer off</span>
+            <span className="pill" title={status?.lastError ?? undefined}>
+              {status?.lastError ? "Capture stopped (see Clips)" : "Buffer off"}
+            </span>
           )}
           {vodSince && <span className="pill live">VOD rec since {vodSince.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>}
         </div>

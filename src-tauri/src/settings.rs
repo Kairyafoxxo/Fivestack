@@ -56,6 +56,8 @@ pub struct Settings {
     pub display_name: String,
     /// Encoder detected by the last probe, cached so we do not probe on every start.
     pub detected_encoder: Option<EncoderPref>,
+    /// Fallback mode that worked with the detected encoder (see ffmpeg::MODES).
+    pub encoder_mode: u8,
 }
 
 impl Default for Settings {
@@ -86,6 +88,7 @@ impl Default for Settings {
             display_name: String::new(),
             data_dir: None,
             detected_encoder: None,
+            encoder_mode: 0,
         }
     }
 }

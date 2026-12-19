@@ -92,6 +92,7 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
   const [probing, setProbing] = useState(false);
   const [data, setData] = useState<{ path: string; sizeBytes: number } | null>(null);
   const [moving, setMoving] = useState(false);
+  const [probeLog, setProbeLog] = useState<string[]>([]);
   const [devices, setDevices] = useState<{ outputs: string[]; inputs: string[] }>({ outputs: [], inputs: [] });
   const loadDevices = () => native.listAudioDevices().then(setDevices).catch(() => {});
 
@@ -100,6 +101,7 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
     getVersion().then(setVersion).catch(() => {});
     native.dataDirInfo().then(setData).catch(() => {});
     loadDevices();
+    native.getStatus().then((st) => setProbeLog(st.probeLog ?? [])).catch(() => {});
   }, []);
 
   if (!s) return <><Topbar title="Settings" /><div className="page muted">Loading...</div></>;
@@ -184,6 +186,7 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
                   try {
                     const e = await native.detectEncoder();
                     setS(await native.getSettings());
+                    setProbeLog((await native.getStatus()).probeLog ?? []);
                     showToast(`Using ${ENCODERS[e] ?? e}`);
                   } catch (e) {
                     showToast(String(e));
@@ -194,6 +197,12 @@ export default function Settings({ onUpdate }: { onUpdate: (u: PendingUpdate | n
                 {probing ? "Testing..." : "Test GPU encoder"}
               </button>
             </div>
+            {probeLog.length > 0 && (
+              <details className="small muted">
+                <summary>Why other encoders were skipped</summary>
+                <div style={{ userSelect: "text", whiteSpace: "pre-wrap", marginTop: 6 }}>{probeLog.join("\n")}</div>
+              </details>
+            )}
             <div className="row">
               <label className="field grow">
                 Frame rate

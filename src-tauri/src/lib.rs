@@ -62,15 +62,20 @@ fn start_buffer_inner(app: &AppHandle) -> anyhow::Result<()> {
     let mut s = st.settings.lock().unwrap().clone();
     // Probe the GPU encoder once and remember it.
     if s.encoder == settings::EncoderPref::Auto && s.detected_encoder.is_none() {
-        let enc = ffmpeg::probe_encoder(&s);
+        let p = ffmpeg::probe_encoder(&s);
+        st.recorder.lock().unwrap().status.probe_log = p.log;
         // Only remember a working GPU encoder; a CPU result may just mean the
         // probe ran at a bad moment (e.g. a locked screen), so try again next time.
-        if enc != settings::EncoderPref::Cpu {
-            s.detected_encoder = Some(enc);
+        if p.encoder != settings::EncoderPref::Cpu {
+            s.detected_encoder = Some(p.encoder);
+            s.encoder_mode = p.mode;
             *st.settings.lock().unwrap() = s.clone();
             let _ = settings::save(app, &s);
+        } else {
+            s.detected_encoder = Some(settings::EncoderPref::Cpu);
         }
     }
+    st.recorder.lock().unwrap().status.wanted = true;
     let r = st.recorder.lock().unwrap().start(&s);
     if let Err(e) = &r {
         st.recorder.lock().unwrap().status.last_error = Some(e.to_string());
@@ -82,7 +87,11 @@ fn start_buffer_inner(app: &AppHandle) -> anyhow::Result<()> {
 fn stop_buffer_inner(app: &AppHandle) {
     let st = app.state::<AppState>();
     let s = st.settings.lock().unwrap().clone();
-    let vod = st.recorder.lock().unwrap().stop(&s);
+    let vod = {
+        let mut r = st.recorder.lock().unwrap();
+        r.status.wanted = false;
+        r.stop(&s)
+    };
     if let Some(v) = vod {
         let _ = ffmpeg::thumbnail(&s, &v, &library::thumb_path(&v));
         let _ = app.emit("vod-saved", v.to_string_lossy().to_string());
@@ -96,11 +105,16 @@ fn save_clip_inner(app: &AppHandle) {
     let segs = {
         let mut rec = st.recorder.lock().unwrap();
         if !rec.is_running() {
+            let why = match rec.status.last_error.clone() {
+                Some(e) => format!("The replay buffer isn't running. {e}"),
+                None => "The replay buffer isn't running. Start it from the Clips page.".into(),
+            };
             drop(rec);
+            emit_status(app);
             if s.clip_sound {
                 beep(false);
             }
-            let _ = app.emit("clip-error", "The replay buffer is not running.");
+            let _ = app.emit("clip-error", why);
             return;
         }
         rec.clip_segments(s.replay_seconds)
@@ -185,6 +199,7 @@ fn spawn_game_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         let mut w = game::Watcher::new();
         let mut was_running = false;
+        let mut restarts: Vec<std::time::Instant> = Vec::new();
         loop {
             let running = w.valorant_running();
             let st = app.state::<AppState>();
@@ -193,10 +208,30 @@ fn spawn_game_watcher(app: AppHandle) {
             }
             // Watchdog: if capture died mid-game (alt-tab into exclusive fullscreen,
             // resolution change, driver hiccup), bring it back without losing the VOD.
-            if running && was_running && st.auto_started.load(Ordering::SeqCst) {
-                let alive = st.recorder.lock().unwrap().is_running();
-                if !alive {
-                    let _ = start_buffer_inner(&app);
+            {
+                let (alive, wanted, buffering_flag) = {
+                    let mut r = st.recorder.lock().unwrap();
+                    let flag = r.status.buffering;
+                    (r.is_running(), r.status.wanted, flag)
+                };
+                if !alive && buffering_flag {
+                    emit_status(&app);
+                }
+                if !alive && wanted {
+                    // Back off if it keeps dying so a broken setup doesn't spin.
+                    let now = std::time::Instant::now();
+                    restarts.retain(|t: &std::time::Instant| now.duration_since(*t) < Duration::from_secs(120));
+                    if restarts.len() < 5 {
+                        restarts.push(now);
+                        let _ = start_buffer_inner(&app);
+                    } else {
+                        let mut r = st.recorder.lock().unwrap();
+                        r.status.wanted = false;
+                        let e = r.status.last_error.clone().unwrap_or_default();
+                        r.status.last_error = Some(format!("Capture keeps stopping, so it's paused. {e}"));
+                        drop(r);
+                        emit_status(&app);
+                    }
                 }
             }
             if running != was_running {
@@ -406,11 +441,20 @@ async fn toggle_vod(app: AppHandle) -> CmdResult<bool> {
 async fn detect_encoder(app: AppHandle) -> CmdResult<String> {
     let st = app.state::<AppState>();
     let mut s = st.settings.lock().unwrap().clone();
-    let enc = ffmpeg::probe_encoder(&s);
-    s.detected_encoder = Some(enc);
+    let p = tauri::async_runtime::spawn_blocking(move || {
+        let p = ffmpeg::probe_encoder(&s);
+        s.detected_encoder = Some(p.encoder);
+        s.encoder_mode = p.mode;
+        (p, s)
+    })
+    .await
+    .map_err(err)?;
+    let (p, s) = p;
     settings::save(&app, &s).map_err(err)?;
     *st.settings.lock().unwrap() = s;
-    Ok(format!("{enc:?}").to_lowercase())
+    st.recorder.lock().unwrap().status.probe_log = p.log;
+    emit_status(&app);
+    Ok(format!("{:?}", p.encoder).to_lowercase())
 }
 
 #[tauri::command]

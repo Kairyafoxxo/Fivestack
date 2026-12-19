@@ -46,12 +46,40 @@ pub fn command(bin: &Path) -> Command {
     cmd
 }
 
+/// How frames reach a GPU encoder. Some driver/GPU combos (older AMD cards in
+/// particular) reject the tuned options or GPU-side frames, so we fall back.
+/// 0 = GPU frames + tuned options, 1 = GPU frames + basic options,
+/// 2 = frames copied to memory as NV12 + basic options (still GPU encoding).
+pub const MODES: [u8; 3] = [0, 1, 2];
+
+fn basic_gpu_args(codec: &str, mode: u8, b: &str) -> Vec<String> {
+    let mut a: Vec<String> = Vec::new();
+    if mode == 2 {
+        a.extend(["-vf", "hwdownload,format=bgra,format=nv12"].map(String::from));
+    }
+    a.extend(["-c:v", codec, "-b:v", b].map(String::from));
+    a
+}
+
 /// Video filter + encoder arguments for one encoder.
-fn encoder_args(enc: EncoderPref, fps: u32, bitrate_mbps: u32) -> Vec<String> {
+fn encoder_args(enc: EncoderPref, mode: u8, fps: u32, bitrate_mbps: u32) -> Vec<String> {
     let b = format!("{bitrate_mbps}M");
     let buf = format!("{}M", bitrate_mbps * 2);
     let gop = (fps * SEGMENT_SECS).to_string();
-    let mut a: Vec<String> = match enc {
+    let codec = match enc {
+        EncoderPref::Nvenc => Some("h264_nvenc"),
+        EncoderPref::Amf => Some("h264_amf"),
+        EncoderPref::Qsv => Some("h264_qsv"),
+        _ => None,
+    };
+    let mut a: Vec<String> = match (enc, codec) {
+        (_, Some(c)) if mode > 0 && enc != EncoderPref::Qsv => basic_gpu_args(c, mode, &b),
+        (EncoderPref::Qsv, Some(c)) if mode > 0 => {
+            let mut v: Vec<String> = ["-vf", "hwdownload,format=bgra,format=nv12"].map(String::from).to_vec();
+            v.extend(["-c:v", c, "-b:v", &b].map(String::from));
+            v
+        }
+        _ => match enc {
         EncoderPref::Nvenc => vec![
             "-c:v", "h264_nvenc", "-preset", "p3", "-tune", "ll", "-rc", "cbr",
             "-b:v", &b, "-maxrate", &b, "-bufsize", &buf, "-forced-idr", "1",
@@ -82,6 +110,7 @@ fn encoder_args(enc: EncoderPref, fps: u32, bitrate_mbps: u32) -> Vec<String> {
         .into_iter()
         .map(String::from)
         .collect(),
+        },
     };
     a.extend(
         [
@@ -103,33 +132,61 @@ fn ddagrab_input(monitor: u32, fps: u32) -> Vec<String> {
     ]
 }
 
-/// Try each GPU encoder with a one-frame test encode and return the first that works.
-pub fn probe_encoder(settings: &Settings) -> EncoderPref {
+/// Result of testing the encoders on this PC.
+pub struct Probe {
+    pub encoder: EncoderPref,
+    pub mode: u8,
+    /// One line per failed attempt, with ffmpeg's own error, for the Settings page.
+    pub log: Vec<String>,
+}
+
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines[lines.len().saturating_sub(n)..].join(" | ")
+}
+
+fn test_encode(bin: &Path, monitor: u32, enc: EncoderPref, mode: u8) -> Result<(), String> {
+    let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
+    args.extend(ddagrab_input(monitor, 30));
+    args.extend(encoder_args(enc, mode, 30, 5));
+    args.extend(["-frames:v", "5", "-f", "null", "-"].map(String::from));
+    match command(bin).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output() {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(last_lines(&String::from_utf8_lossy(&o.stderr), 3)),
+        Err(e) => Err(format!("couldn't run ffmpeg: {e}")),
+    }
+}
+
+/// Try each GPU encoder (and fallback modes) with a short test encode and
+/// return the first that works.
+pub fn probe_encoder(settings: &Settings) -> Probe {
     let bin = binary(settings);
+    let mut log = Vec::new();
     for enc in [EncoderPref::Nvenc, EncoderPref::Amf, EncoderPref::Qsv] {
-        let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
-        args.extend(ddagrab_input(settings.monitor, 30));
-        args.extend(encoder_args(enc, 30, 5));
-        args.extend(["-frames:v", "5", "-f", "null", "-"].map(String::from));
-        let ok = command(&bin)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if ok {
-            return enc;
+        for mode in MODES {
+            match test_encode(&bin, settings.monitor, enc, mode) {
+                Ok(()) => return Probe { encoder: enc, mode, log },
+                Err(e) => {
+                    let short = e.contains("Cannot load") || e.contains("not found") || e.contains("No device") || e.contains("Unknown encoder");
+                    log.push(format!("{enc:?} mode {mode}: {e}"));
+                    // Missing driver/hardware: no point trying the other modes.
+                    if short {
+                        break;
+                    }
+                }
+            }
         }
     }
-    EncoderPref::Cpu
+    if let Err(e) = test_encode(&bin, settings.monitor, EncoderPref::Cpu, 0) {
+        log.push(format!("Cpu: {e}"));
+    }
+    Probe { encoder: EncoderPref::Cpu, mode: 0, log }
 }
 
 /// Full argument list for the replay-buffer process. Video comes from ddagrab,
 /// audio arrives as raw 48 kHz stereo f32 on stdin, and output is written as
 /// rolling 2-second MPEG-TS segments into `segment_dir`.
-pub fn replay_args(settings: &Settings, enc: EncoderPref, segment_dir: &Path, start_number: u64) -> Vec<String> {
+pub fn replay_args(settings: &Settings, enc: EncoderPref, mode: u8, segment_dir: &Path, start_number: u64) -> Vec<String> {
     let mut a: Vec<String> = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
@@ -144,7 +201,7 @@ pub fn replay_args(settings: &Settings, enc: EncoderPref, segment_dir: &Path, st
         ]
         .map(String::from),
     );
-    a.extend(encoder_args(enc, settings.fps, settings.bitrate_mbps));
+    a.extend(encoder_args(enc, mode, settings.fps, settings.bitrate_mbps));
     a.extend(
         [
             "-c:a", "aac", "-b:a", "160k", "-shortest", "-f", "segment", "-segment_time",

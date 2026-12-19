@@ -13,7 +13,11 @@ interface Props {
   showCallouts?: boolean;
   /** Rotate the map 180° (e.g. defender view). */
   flipped?: boolean;
-  children?: ReactNode;
+  /** Content in board space. A function gets the zoom factor k (1 = fit, 2 = 2x)
+   *  so markers can keep the same size on screen at any zoom. */
+  children?: ReactNode | ((k: number) => ReactNode);
+  /** Filled with zoom controls for buttons outside the map. */
+  api?: React.MutableRefObject<MapApi | null>;
   onDown?: (p: Pt, e: RPE<SVGSVGElement>) => void;
   onMove?: (p: Pt, e: RPE<SVGSVGElement>) => void;
   onUp?: (p: Pt, e: RPE<SVGSVGElement>) => void;
@@ -21,6 +25,16 @@ interface Props {
   cursor?: string;
   className?: string;
 }
+
+export interface MapApi {
+  zoom: (factor: number) => void;
+  fit: () => void;
+  /** Center on a point at a zoom level (k = 1 is the whole map). */
+  focus: (p: Pt, k: number) => void;
+  k: number;
+}
+
+const MIN_S = 70; // ~14x zoom, enough to place a spot to the pixel
 
 /** Minimap in a 1000×1000 board space, with wheel zoom and right/middle-drag pan. */
 export default function MapCanvas(p: Props) {
@@ -59,7 +73,7 @@ export default function MapCanvas(p: Props) {
 
   const wheel = (e: RWE<SVGSVGElement>) => {
     const f = e.deltaY > 0 ? 1.12 : 1 / 1.12;
-    const s = Math.min(1400, Math.max(200, view.s * f));
+    const s = Math.min(1400, Math.max(MIN_S, view.s * f));
     const el = svg.current!;
     const pt = el.createSVGPoint();
     pt.x = e.clientX;
@@ -68,6 +82,26 @@ export default function MapCanvas(p: Props) {
     const k = s / view.s;
     setView({ x: c.x - (c.x - view.x) * k, y: c.y - (c.y - view.y) * k, s });
   };
+
+  const k = 1000 / view.s;
+  if (p.api) {
+    const zoomAround = (f: number) => {
+      const s = Math.min(1400, Math.max(MIN_S, view.s * f));
+      const cx = view.x + view.s / 2;
+      const cy = view.y + view.s / 2;
+      setView({ x: cx - s / 2, y: cy - s / 2, s });
+    };
+    p.api.current = {
+      k,
+      zoom: zoomAround,
+      fit: () => setView({ x: 0, y: 0, s: 1000 }),
+      focus: (pt, kk) => {
+        const s = Math.min(1400, Math.max(MIN_S, 1000 / kk));
+        const q = p.flipped ? { x: 1000 - pt.x, y: 1000 - pt.y } : pt;
+        setView({ x: q.x - s / 2, y: q.y - s / 2, s });
+      },
+    };
+  }
 
   return (
     <svg
@@ -119,16 +153,16 @@ export default function MapCanvas(p: Props) {
               x={c.x}
               y={c.y}
               textAnchor="middle"
-              fontSize={11}
+              fontSize={11 / Math.sqrt(k)}
               fill="#fff"
               opacity={0.55}
               transform={p.flipped ? `rotate(180 ${c.x} ${c.y})` : undefined}
-              style={{ pointerEvents: "none", paintOrder: "stroke", stroke: "#000", strokeWidth: 3 }}
+              style={{ pointerEvents: "none", paintOrder: "stroke", stroke: "#000", strokeWidth: 3 / Math.sqrt(k) }}
             >
               {c.name}
             </text>
           ))}
-        {p.children}
+        {typeof p.children === "function" ? p.children(k) : p.children}
       </g>
     </svg>
   );

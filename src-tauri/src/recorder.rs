@@ -24,6 +24,10 @@ pub struct Status {
     pub encoder: Option<String>,
     pub game_running: bool,
     pub last_error: Option<String>,
+    /// Why GPU encoders were skipped in the last encoder test (for Settings).
+    pub probe_log: Vec<String>,
+    /// The user (or auto-start) wants the buffer running; the watchdog restarts it.
+    pub wanted: bool,
 }
 
 pub struct Recorder {
@@ -73,22 +77,58 @@ impl Recorder {
         }
     }
 
+    /// Is ffmpeg alive? If it died, clean up and record why, so the app never
+    /// shows "buffering" when nothing is being captured.
     pub fn is_running(&mut self) -> bool {
-        match &mut self.child {
-            Some(c) => matches!(c.try_wait(), Ok(None)),
-            None => false,
+        let exited = match &mut self.child {
+            Some(c) => match c.try_wait() {
+                Ok(None) => return true,
+                Ok(Some(code)) => Some(code.to_string()),
+                Err(e) => Some(e.to_string()),
+            },
+            None => None,
+        };
+        if let Some(code) = exited {
+            self.child = None;
+            if let Some(a) = self.audio.take() {
+                a.stop();
+            }
+            self.janitor_stop.store(true, Ordering::SeqCst);
+            self.status.buffering = false;
+            let log = std::fs::read_to_string(self.log_path()).unwrap_or_default();
+            let tail: Vec<&str> = log.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            let why = tail[tail.len().saturating_sub(2)..].join(" | ");
+            let ran = self.started_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+            self.status.last_error = Some(if why.is_empty() {
+                format!("Capture stopped after {ran}s (ffmpeg {code}).")
+            } else {
+                format!("Capture stopped after {ran}s: {why}")
+            });
+            log::warn!("{}", self.status.last_error.as_deref().unwrap_or_default());
         }
+        false
+    }
+
+    pub fn log_path(&self) -> PathBuf {
+        self.segment_dir.with_file_name("ffmpeg.log")
     }
 
     pub fn start(&mut self, settings: &Settings) -> anyhow::Result<()> {
         if self.is_running() {
             return Ok(());
         }
-        let enc = settings.detected_encoder.unwrap_or(settings.encoder);
-        let enc = if enc == crate::settings::EncoderPref::Auto {
-            ffmpeg::probe_encoder(settings)
-        } else {
-            enc
+        let (enc, mode) = match settings.encoder {
+            crate::settings::EncoderPref::Auto => match settings.detected_encoder {
+                Some(e) => (e, settings.encoder_mode),
+                None => {
+                    let p = ffmpeg::probe_encoder(settings);
+                    self.status.probe_log = p.log;
+                    (p.encoder, p.mode)
+                }
+            },
+            // A manually chosen encoder uses the mode found for it, if any.
+            e if Some(e) == settings.detected_encoder => (e, settings.encoder_mode),
+            e => (e, 0),
         };
         // Keep existing segments if a VOD is in progress (e.g. restarting after
         // the capture was interrupted by a resolution change), and continue numbering.
@@ -99,8 +139,8 @@ impl Recorder {
         std::fs::create_dir_all(&self.segment_dir)?;
         let start_number = segments(&self.segment_dir).last().map(|(i, _)| i + 1).unwrap_or(0);
 
-        let args = ffmpeg::replay_args(settings, enc, &self.segment_dir, start_number);
-        let log = std::fs::File::create(self.segment_dir.with_file_name("ffmpeg.log"))
+        let args = ffmpeg::replay_args(settings, enc, mode, &self.segment_dir, start_number);
+        let log = std::fs::File::create(self.log_path())
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
         let mut child = ffmpeg::command(&ffmpeg::binary(settings))
@@ -138,7 +178,7 @@ impl Recorder {
         });
 
         self.status.buffering = true;
-        self.status.encoder = Some(format!("{enc:?}").to_lowercase());
+        self.status.encoder = Some(format!("{enc:?}").to_lowercase() + if mode == 2 { " compat" } else { "" });
         self.status.last_error = None;
         Ok(())
     }
