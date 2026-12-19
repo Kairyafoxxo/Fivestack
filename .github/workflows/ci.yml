@@ -36,6 +36,7 @@ jobs:
         shell: pwsh
         run: |
           $env:FIVESTACK_FFMPEG = (Resolve-Path binaries/ffmpeg-x86_64-pc-windows-msvc.exe).Path
+          $env:FIVESTACK_NO_DDAGRAB = "1"  # runners have no GPU for screen capture
           cargo test --lib ffmpeg -- --nocapture
 
   sync:

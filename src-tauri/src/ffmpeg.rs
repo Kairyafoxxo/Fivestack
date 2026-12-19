@@ -296,7 +296,19 @@ mod tests {
         let dir = std::env::temp_dir().join("fivestack-pipeline-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let args = replay_args(&s, EncoderPref::Cpu, 0, &dir, 0);
+        let mut args = replay_args(&s, EncoderPref::Cpu, 0, &dir, 0);
+        // CI machines have no GPU for ddagrab; swap in a test pattern so the rest
+        // of the command line (audio input, encoder, segmenter) is still checked.
+        if std::env::var_os("FIVESTACK_NO_DDAGRAB").is_some() {
+            for a in args.iter_mut() {
+                if a.starts_with("ddagrab=") {
+                    *a = "testsrc2=size=1280x720:rate=30".into();
+                }
+            }
+            if let Some(i) = args.iter().position(|a| a == "-vf") {
+                args[i + 1] = "format=yuv420p".into();
+            }
+        }
         let mut child = command(&binary(&s))
             .args(&args)
             .stdin(Stdio::piped())
