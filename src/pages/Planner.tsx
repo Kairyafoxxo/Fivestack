@@ -11,6 +11,24 @@ import { db, newId, useCollection, type Rec } from "../lib/db";
 import { onEvent } from "../lib/native";
 import { displayName, useApp } from "../lib/store";
 import { SLOT_KEYS } from "../lib/valorant";
+import { youtubeId, type MediaRef } from "../lib/media";
+import { openUrl } from "@tauri-apps/plugin-opener";
+
+/** The fields of a saved lineup the planner uses. */
+interface SavedLineup {
+  title: string;
+  map: string;
+  agent: string;
+  ability: string;
+  side: "atk" | "def" | "any";
+  site: string | null;
+  from_x: number | null;
+  from_y: number | null;
+  to_x: number | null;
+  to_y: number | null;
+  description: string;
+  media: MediaRef[];
+}
 
 interface Step {
   id: string;
@@ -143,7 +161,11 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
   const [paletteSide, setPaletteSide] = useState<Side>("atk");
   const [agentSel, setAgentSel] = useState<string | null>(null);
   // Click-to-place: an agent places once, an ability stays armed until Esc.
-  const [stamp, setStamp] = useState<{ type: "agent" | "ability"; agent: string; slot?: string; side: Side } | null>(null);
+  const [stamp, setStamp] = useState<NonNullable<React.ComponentProps<typeof Board>["stamp"]> | null>(null);
+  const [palette, setPalette] = useState<"agents" | "lineups">("agents");
+  const [lineupAgent, setLineupAgent] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
+  const { rows: lineupRows } = useCollection<SavedLineup>(space, "lineup");
   const [flipped, setFlipped] = useState(false);
   const [callouts, setCallouts] = useState(true);
   const [saving, setSaving] = useState<"saved" | "saving" | "dirty">("saved");
@@ -232,6 +254,20 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
   });
 
   const map = useMemo(() => maps.find((m) => m.name === plan?.map), [maps, plan?.map]);
+  const mapLineups = useMemo(
+    () =>
+      lineupRows
+        .filter((r) => r.value.map === plan?.map && r.value.to_x != null && r.value.from_x != null)
+        .filter((r) => !lineupAgent || r.value.agent === lineupAgent)
+        .sort((a, b) => a.value.title.localeCompare(b.value.title)),
+    [lineupRows, plan?.map, lineupAgent],
+  );
+  const resolveLineup = (id: string) => {
+    const r = lineupRows.find((x) => x.id === id);
+    if (!r || r.value.from_x == null || r.value.to_x == null) return null;
+    const v = r.value;
+    return { lineup: id, title: v.title, agent: v.agent, slot: v.ability, fx: v.from_x!, fy: v.from_y!, tx: v.to_x!, ty: v.to_y! };
+  };
   const agent = agents.find((a) => a.uuid === agentSel);
 
   if (!plan) return <div className="page">Loading plan...</div>;
@@ -259,6 +295,30 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
           <button className="btn ghost" onClick={onClose}>
             <ArrowLeft size={16} /> All plans
           </button>
+          <div className="tabs">
+            <button className={palette === "agents" ? "active" : ""} onClick={() => setPalette("agents")}>
+              Agents & utility
+            </button>
+            <button className={palette === "lineups" ? "active" : ""} onClick={() => setPalette("lineups")}>
+              Lineups
+            </button>
+          </div>
+          {palette === "lineups" ? (
+            <LineupPalette
+              rows={mapLineups}
+              mapName={plan.map}
+              agentFilter={lineupAgent}
+              setAgentFilter={setLineupAgent}
+              placed={new Set(step.objects.flatMap((o) => (o.kind === "lineup" ? [o.lineup] : [])))}
+              onToggle={(id) => {
+                const on = step.objects.find((o) => o.kind === "lineup" && o.lineup === id);
+                if (on) return setObjects(step.objects.filter((o) => o !== on));
+                const l = resolveLineup(id);
+                if (l) setObjects([...step.objects, { id: uid(), kind: "lineup", ...l }]);
+              }}
+            />
+          ) : (
+          <>
           <div className="tabs">
             <button className={paletteSide === "atk" ? "active" : ""} onClick={() => setPaletteSide("atk")}>
               Attackers
@@ -309,6 +369,8 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
               </div>
             </div>
           )}
+          </>
+          )}
         </div>
 
         <div className="board-stage">
@@ -354,6 +416,9 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
             showCallouts={callouts}
             stamp={stamp}
             onStamped={() => stamp?.type === "agent" && setStamp(null)}
+            resolveLineup={resolveLineup}
+            selected={selected}
+            onSelect={setSelected}
           />
           <div className="steps">
             {steps.map((s, i) => (
@@ -405,6 +470,16 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
         </div>
 
         <div className="board-panel right">
+          <SelectionPanel
+            obj={step.objects.find((o) => o.id === selected) ?? null}
+            lineup={(() => {
+              const o = step.objects.find((x) => x.id === selected);
+              return o?.kind === "lineup" ? lineupRows.find((r) => r.id === o.lineup)?.value ?? null : null;
+            })()}
+            onChange={(next) => setObjects(step.objects.map((o) => (o.id === next.id ? next : o)))}
+            onDelete={(id) => (setObjects(step.objects.filter((o) => o.id !== id)), setSelected(null))}
+            onClose={() => setSelected(null)}
+          />
           <label className="field">
             Plan name
             <input className="input" value={plan.title} onChange={(e) => update({ title: e.target.value })} />
@@ -455,6 +530,125 @@ function PlanEditor({ id, folders, onClose }: { id: string; folders: FolderRow[]
           </span>
         </div>
       </div>
+    </div>
+  );
+}
+
+function LineupPalette({
+  rows,
+  mapName,
+  agentFilter,
+  setAgentFilter,
+  placed,
+  onToggle,
+}: {
+  rows: Rec<SavedLineup>[];
+  mapName: string;
+  agentFilter: string;
+  setAgentFilter: (a: string) => void;
+  placed: Set<string>;
+  onToggle: (id: string) => void;
+}) {
+  const { agents } = useApp();
+  const usedAgents = agents.filter((a) => rows.some((r) => r.value.agent === a.uuid) || a.uuid === agentFilter);
+  return (
+    <div className="col" style={{ gap: 8, minHeight: 0 }}>
+      <span className="small muted">
+        Your team's lineups for {mapName}. Click one to put it on this step (click again to remove). They land on their real spots.
+      </span>
+      <select className="input" value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)}>
+        <option value="">All agents</option>
+        {usedAgents.map((a) => (
+          <option key={a.uuid} value={a.uuid}>
+            {a.name}
+          </option>
+        ))}
+      </select>
+      <div className="lineup-palette">
+        {!rows.length && <span className="small muted">No lineups with stand and land spots on this map yet. Add some in Lineups, or grab a Common lineup.</span>}
+        {rows.map((r) => {
+          const a = agents.find((x) => x.uuid === r.value.agent);
+          const ab = a?.abilities.find((x) => x.slot === r.value.ability);
+          const on = placed.has(r.id);
+          return (
+            <button
+              key={r.id}
+              className={"lineup-row" + (on ? " on" : "")}
+              title={r.value.description || r.value.title}
+              onPointerDown={(e) => !on && startPaletteDrag(e, { type: "lineup", lineup: r.id, agent: r.value.agent, side: "atk" }, ab?.icon)}
+              onClick={() => !justDragged() && onToggle(r.id)}
+            >
+              {a && <img src={a.icon} className="ag" draggable={false} />}
+              {ab && <img src={ab.icon} className="ab" draggable={false} />}
+              <span className="grow">{r.value.title}</span>
+              {r.value.site && <span className="small muted">{r.value.site}</span>}
+              {on && <span className="pill ok">On</span>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function SelectionPanel({
+  obj,
+  lineup,
+  onChange,
+  onDelete,
+  onClose,
+}: {
+  obj: BoardObj | null;
+  lineup: SavedLineup | null;
+  onChange: (o: BoardObj) => void;
+  onDelete: (id: string) => void;
+  onClose: () => void;
+}) {
+  const { agents } = useApp();
+  if (!obj) return null;
+  const agentOf = (id: string) => agents.find((a) => a.uuid === id);
+  let title = "";
+  if (obj.kind === "agent") title = agentOf(obj.agent)?.name ?? "Agent";
+  else if (obj.kind === "ability") {
+    const a = agentOf(obj.agent);
+    title = `${a?.name ?? ""} ${a?.abilities.find((x) => x.slot === obj.slot)?.name ?? "utility"}`;
+  } else if (obj.kind === "lineup") title = obj.title;
+  else title = { pen: "Drawing", arrow: "Arrow", circle: "Area", text: "Text", spike: "Spike" }[obj.kind];
+  return (
+    <div className="card col" style={{ gap: 8, padding: 10 }}>
+      <div className="row">
+        <strong className="grow">{title}</strong>
+        <button className="icon-btn" title="Deselect" onClick={onClose}>
+          ✕
+        </button>
+      </div>
+      {obj.kind === "lineup" && (
+        <>
+          {lineup ? (
+            <>
+              {lineup.description && <span className="small" style={{ whiteSpace: "pre-wrap", userSelect: "text" }}>{lineup.description}</span>}
+              {lineup.media
+                .filter((m) => m.kind !== "image")
+                .map((m, i) => (
+                  <button key={i} className="btn small" onClick={() => openUrl(m.src).catch(() => {})}>
+                    {youtubeId(m.src) ? "Watch video" : "Open link"}
+                  </button>
+                ))}
+            </>
+          ) : (
+            <span className="small muted">This lineup was deleted from Lineups. The board keeps its spots.</span>
+          )}
+        </>
+      )}
+      {(obj.kind === "agent" || obj.kind === "ability") && (
+        <button className="btn small" onClick={() => onChange({ ...obj, side: obj.side === "atk" ? "def" : "atk" })}>
+          Switch to {obj.side === "atk" ? "defender" : "attacker"} color
+        </button>
+      )}
+      <button className="btn small danger" onClick={() => onDelete(obj.id)}>
+        <Trash2 size={13} /> Remove from board
+      </button>
+      <span className="small muted">Drag it to move. Delete key removes it.</span>
     </div>
   );
 }

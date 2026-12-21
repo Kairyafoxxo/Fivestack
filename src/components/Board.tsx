@@ -1,6 +1,7 @@
 import { askText } from "./dialogs";
 import { useEffect, useRef, useState } from "react";
 import MapCanvas, { type Pt } from "./MapCanvas";
+import LineupPins from "./LineupPins";
 import type { Agent, ValMap } from "../lib/valorant";
 
 export type Side = "atk" | "def";
@@ -12,7 +13,20 @@ export type BoardObj =
   | { id: string; kind: "arrow"; x1: number; y1: number; x2: number; y2: number; color: string }
   | { id: string; kind: "circle"; x: number; y: number; r: number; color: string }
   | { id: string; kind: "text"; x: number; y: number; text: string; color: string }
-  | { id: string; kind: "spike"; x: number; y: number };
+  | { id: string; kind: "spike"; x: number; y: number }
+  /** A saved lineup placed on the board: where you stand -> where it lands. */
+  | {
+      id: string;
+      kind: "lineup";
+      lineup: string;
+      title: string;
+      agent: string;
+      slot: string;
+      fx: number;
+      fy: number;
+      tx: number;
+      ty: number;
+    };
 
 export type Tool = "select" | "pen" | "arrow" | "circle" | "text" | "erase" | "spike";
 
@@ -29,16 +43,29 @@ interface Props {
   showCallouts?: boolean;
   readOnly?: boolean;
   /** Palette item armed for click-to-place (same shape as drop data). */
-  stamp?: { type: "agent" | "ability"; agent: string; slot?: string; side: Side } | null;
+  stamp?: { type: "agent" | "ability" | "lineup"; agent: string; slot?: string; side: Side; lineup?: string } | null;
   onStamped?: () => void;
+  /** Turn a lineup id into board coordinates (from the team's lineups). */
+  resolveLineup?: (id: string) => Omit<Extract<BoardObj, { kind: "lineup" }>, "id" | "kind"> | null;
+  selected?: string | null;
+  onSelect?: (id: string | null) => void;
 }
 
 const SPIKE =
   "M0,-14 L10,-4 L6,14 L-6,14 L-10,-4 Z"; // simple spike glyph
 
-function hitTest(o: BoardObj, p: Pt): boolean {
+function hitTest(o: BoardObj, p: Pt, k = 1): boolean {
   const near = (x: number, y: number, r: number) => (x - p.x) ** 2 + (y - p.y) ** 2 < r * r;
   switch (o.kind) {
+    case "lineup": {
+      // Pins are drawn at a fixed screen size: dot at the spot, icon above it.
+      const r = 16 / k;
+      const o29 = 29 / k; // icon offset (above, or below when the map is flipped)
+      return [o.fx, o.tx].some((x, i) => {
+        const y = i ? o.ty : o.fy;
+        return near(x, y, r) || near(x, y - o29, r) || near(x, y + o29, r);
+      });
+    }
     case "agent":
     case "ability":
     case "spike":
@@ -65,6 +92,8 @@ function move(o: BoardObj, dx: number, dy: number): BoardObj {
       return { ...o, points: o.points.map((v, i) => (i % 2 ? v + dy : v + dx)) };
     case "arrow":
       return { ...o, x1: o.x1 + dx, y1: o.y1 + dy, x2: o.x2 + dx, y2: o.y2 + dy };
+    case "lineup":
+      return { ...o, fx: o.fx + dx, fy: o.fy + dy, tx: o.tx + dx, ty: o.ty + dy };
     default:
       return { ...o, x: o.x + dx, y: o.y + dy };
   }
@@ -76,7 +105,10 @@ export default function Board(p: Props) {
   // While moving or erasing, edits live here and are committed once on release,
   // so one drag is one undo step and one save.
   const [live, setLive] = useState<BoardObj[] | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selectedLocal, setSelectedLocal] = useState<string | null>(null);
+  const selected = p.selected !== undefined ? p.selected : selectedLocal;
+  const setSelected = (id: string | null) => (p.onSelect ? p.onSelect(id) : setSelectedLocal(id));
+  const kRef = useRef(1);
   const objs = live ?? p.objects;
   const agentById = (id: string) => p.agents.find((a) => a.uuid === id);
   const upright = (x: number, y: number) => (p.flipped ? `rotate(180 ${x} ${y})` : undefined);
@@ -111,7 +143,7 @@ export default function Board(p: Props) {
     if (p.readOnly) return;
     switch (p.tool) {
       case "select": {
-        const hit = [...objs].reverse().find((o) => hitTest(o, pt));
+        const hit = [...objs].reverse().find((o) => hitTest(o, pt, kRef.current));
         setSelected(hit?.id ?? null);
         if (hit) {
           drag.current = { id: hit.id, last: pt };
@@ -120,7 +152,7 @@ export default function Board(p: Props) {
         break;
       }
       case "erase": {
-        const hit = [...objs].reverse().find((o) => hitTest(o, pt));
+        const hit = [...objs].reverse().find((o) => hitTest(o, pt, kRef.current));
         setLive(hit ? objs.filter((o) => o.id !== hit.id) : objs);
         drag.current = { id: "__erase", last: pt };
         break;
@@ -150,7 +182,7 @@ export default function Board(p: Props) {
   const moveTo = (pt: Pt) => {
     if (drag.current) {
       if (drag.current.id === "__erase") {
-        const hit = objs.find((o) => hitTest(o, pt));
+        const hit = objs.find((o) => hitTest(o, pt, kRef.current));
         if (hit) setLive(objs.filter((o) => o.id !== hit.id));
         return;
       }
@@ -190,14 +222,37 @@ export default function Board(p: Props) {
       if (d.type === "agent") commit([...objs, { id: uid(), kind: "agent", x: pt.x, y: pt.y, agent: d.agent, side: d.side }]);
       if (d.type === "ability")
         commit([...objs, { id: uid(), kind: "ability", x: pt.x, y: pt.y, agent: d.agent, slot: d.slot, side: d.side }]);
+      if (d.type === "lineup" && d.lineup) {
+        const l = p.resolveLineup?.(d.lineup);
+        // Lineups go where they were made (their real spots), wherever it's dropped.
+        if (l) commit([...objs.filter((o) => !(o.kind === "lineup" && o.lineup === d.lineup)), { id: uid(), kind: "lineup", ...l }]);
+      }
     } catch {
       /* not ours */
     }
   };
 
-  const render = (o: BoardObj, isDraft = false) => {
+  const render = (o: BoardObj, isDraft = false, k = 1) => {
     const op = isDraft ? 0.7 : 1;
     switch (o.kind) {
+      case "lineup": {
+        const a = agentById(o.agent);
+        const ab = a?.abilities.find((x) => x.slot === o.slot);
+        return (
+          <g key={o.id}>
+            <LineupPins
+              from={{ x: o.fx, y: o.fy }}
+              to={{ x: o.tx, y: o.ty }}
+              k={k}
+              agentIcon={a?.icon}
+              abilityIcon={ab?.icon}
+              flipped={p.flipped}
+              active={selected === o.id ? "to" : null}
+            />
+            <title>{o.title}</title>
+          </g>
+        );
+      }
       case "pen": {
         const d = o.points.reduce((s, v, i) => s + (i % 2 ? `,${v}` : `${i ? " L" : "M"}${v}`), "");
         return <path key={o.id} d={d} fill="none" stroke={o.color} strokeWidth={o.w} strokeLinecap="round" strokeLinejoin="round" opacity={op} />;
@@ -267,14 +322,28 @@ export default function Board(p: Props) {
       onDropData={drop}
       cursor={cursor}
     >
-      {objs.map((o) => render(o))}
-      {selected && p.tool === "select" && (() => {
-        const o = objs.find((x) => x.id === selected);
-        if (!o || !("x" in o)) return null;
-        const r = o.kind === "circle" ? o.r + 4 : 22;
-        return <circle cx={o.x} cy={o.y} r={r} fill="none" stroke="#fff" strokeWidth={1.5} strokeDasharray="4 3" style={{ pointerEvents: "none" }} />;
-      })()}
-      {draft && render(draft, true)}
+      {(k: number) => {
+        kRef.current = k;
+        const sel = selected && p.tool === "select" ? objs.find((x) => x.id === selected) : null;
+        return (
+          <>
+            {objs.map((o) => render(o, false, k))}
+            {sel && "x" in sel && (
+              <circle
+                cx={sel.x}
+                cy={sel.y}
+                r={sel.kind === "circle" ? sel.r + 4 : 22}
+                fill="none"
+                stroke="#fff"
+                strokeWidth={1.5}
+                strokeDasharray="4 3"
+                style={{ pointerEvents: "none" }}
+              />
+            )}
+            {draft && render(draft, true, k)}
+          </>
+        );
+      }}
     </MapCanvas>
   );
 }

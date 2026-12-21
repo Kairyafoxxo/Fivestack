@@ -66,7 +66,13 @@ export default function Lineups() {
     [rows, filter],
   );
 
-  const mapForView = maps.find((m) => m.name === (filter.map || maps[0]?.name));
+  // With "All maps", show the map that has the most of the shown lineups.
+  const busiestMap = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const l of shown) if (l.to_x != null) n.set(l.map, (n.get(l.map) ?? 0) + 1);
+    return [...n.entries()].sort((x, y) => y[1] - x[1])[0]?.[0];
+  }, [shown]);
+  const mapForView = maps.find((m) => m.name === (filter.map || busiestMap || maps[0]?.name));
 
   return (
     <>
@@ -149,32 +155,40 @@ export default function Lineups() {
             <div className="card" style={{ height: "calc(100vh - 190px)", padding: 0, overflow: "hidden", display: "flex" }}>
               {!filter.map && <div className="small muted" style={{ position: "absolute", padding: 10 }}>Showing {mapForView?.name}. Pick a map above.</div>}
               <MapCanvas image={mapForView?.minimap} callouts={mapForView?.callouts} showCallouts>
-                {shown
-                  .filter((l) => l.map === mapForView?.name && l.to_x != null)
-                  .map((l) => {
-                    const a = agents.find((x) => x.uuid === l.agent);
-                    const ab = a?.abilities.find((x) => x.slot === l.ability);
-                    return (
-                      <g key={l.id} style={{ cursor: "pointer" }} onPointerDown={(e) => (e.stopPropagation(), setViewing(l))}>
-                        {l.from_x != null && (
-                          <>
-                            <line x1={l.from_x} y1={l.from_y!} x2={l.to_x!} y2={l.to_y!} stroke="#f5b942" strokeWidth={2} strokeDasharray="6 5" />
-                            <circle cx={l.from_x} cy={l.from_y!} r={6} fill="#f5b942" />
-                          </>
-                        )}
-                        <rect x={l.to_x! - 13} y={l.to_y! - 13} width={26} height={26} rx={6} fill="#111" stroke="#ff4655" strokeWidth={2} />
-                        {ab && <image href={ab.icon} x={l.to_x! - 10} y={l.to_y! - 10} width={20} height={20} />}
-                        <title>{l.title}</title>
-                      </g>
-                    );
-                  })}
+                {(k) =>
+                  shown
+                    .filter((l) => l.map === mapForView?.name && l.to_x != null)
+                    .map((l) => {
+                      const a = agents.find((x) => x.uuid === l.agent);
+                      const ab = a?.abilities.find((x) => x.slot === l.ability);
+                      const from = l.from_x != null ? { x: l.from_x, y: l.from_y! } : null;
+                      const to = { x: l.to_x!, y: l.to_y! };
+                      const open = (e: React.PointerEvent) => (e.stopPropagation(), setViewing(l));
+                      return (
+                        <g key={l.id} className="map-lineup">
+                          <LineupPins from={from} to={to} k={k} agentIcon={a?.icon} abilityIcon={ab?.icon} />
+                          {/* Invisible hit areas over the pin icons and dots. */}
+                          {[from, to].map(
+                            (p, i) =>
+                              p && (
+                                <g key={i} style={{ cursor: "pointer" }} onPointerDown={open}>
+                                  <circle cx={p.x} cy={p.y - 29 / k} r={15 / k} fill="transparent" />
+                                  <circle cx={p.x} cy={p.y} r={8 / k} fill="transparent" />
+                                </g>
+                              ),
+                          )}
+                          <title>{l.title}</title>
+                        </g>
+                      );
+                    })
+                }
               </MapCanvas>
             </div>
           )}
         </div>
       </div>
       {common && <CommonLibrary onClose={() => setCommon(false)} />}
-      {editing && <LineupEditor initial={editing} folders={folders} onClose={() => setEditing(null)} onSaved={() => setEditing(null)} />}
+      {editing && <LineupEditor initial={editing} folders={folders} others={rows} onClose={() => setEditing(null)} onSaved={() => setEditing(null)} />}
       {viewing && (
         <LineupViewer
           l={viewing}
@@ -286,11 +300,14 @@ function LineupViewer({ l, onClose, onEdit, onDeleted }: { l: Lineup; onClose: (
 function LineupEditor({
   initial,
   folders,
+  others = [],
   onClose,
   onSaved,
 }: {
   initial: Partial<Lineup>;
   folders: FolderRow[];
+  /** The team's other lineups, drawn faintly for reference. */
+  others?: Lineup[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -298,6 +315,7 @@ function LineupEditor({
   const [l, setL] = useState<Partial<Lineup>>(initial);
   const [placing, setPlacing] = useState<"from" | "to">(initial.from_x != null && initial.to_x == null ? "to" : "from");
   const [showCallouts, setShowCallouts] = useState(true);
+  const [showOthers, setShowOthers] = useState(true);
   const mapApi = useRef<MapApi | null>(null);
   const dragging = useRef<"from" | "to" | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -459,7 +477,28 @@ function LineupEditor({
               onMove={(p) => dragging.current && setSpot(dragging.current, p)}
               onUp={() => (dragging.current = null)}
             >
-              {(k) => <LineupPins from={from} to={to} k={k} agentIcon={agent?.icon} abilityIcon={ab?.icon} active={placing} />}
+              {(k) => (
+                <>
+                  {showOthers &&
+                    others
+                      .filter((o) => o.id !== l.id && o.map === l.map && o.from_x != null && o.to_x != null)
+                      .map((o) => {
+                        const oa = agents.find((x) => x.uuid === o.agent);
+                        return (
+                          <g key={o.id} opacity={0.3}>
+                            <LineupPins
+                              from={{ x: o.from_x!, y: o.from_y! }}
+                              to={{ x: o.to_x!, y: o.to_y! }}
+                              k={k}
+                              agentIcon={oa?.icon}
+                              abilityIcon={oa?.abilities.find((x) => x.slot === o.ability)?.icon}
+                            />
+                          </g>
+                        );
+                      })}
+                  <LineupPins from={from} to={to} k={k} agentIcon={agent?.icon} abilityIcon={ab?.icon} active={placing} />
+                </>
+              )}
             </MapCanvas>
             {from && to && (
               <div className="lineup-map-actions">
@@ -474,6 +513,9 @@ function LineupEditor({
             </span>
             <label className="row" style={{ gap: 6 }}>
               <input type="checkbox" checked={showCallouts} onChange={(e) => setShowCallouts(e.target.checked)} /> Callouts
+            </label>
+            <label className="row" style={{ gap: 6 }} title="Show the team's other lineups on this map, faded">
+              <input type="checkbox" checked={showOthers} onChange={(e) => setShowOthers(e.target.checked)} /> Other lineups
             </label>
           </div>
         </div>
